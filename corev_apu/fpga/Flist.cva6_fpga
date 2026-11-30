@@ -155,6 +155,10 @@ ${CVA6_REPO_DIR}/vendor/pulp-platform/obi/src/obi_sram_shim.sv
 ${CVA6_REPO_DIR}/vendor/pulp-platform/obi/src/obi_xbar.sv
 ${CVA6_REPO_DIR}/core/cva6_example_obi.sv
 ${CVA6_REPO_DIR}/core/cva6_example_axi.sv
+${CVA6_REPO_DIR}/core/cva6_top.sv
+${CVA6_REPO_DIR}/core/cva6.sv
+${CVA6_REPO_DIR}/core/cva6_multicore.sv
+${CVA6_REPO_DIR}/core/cva6_pipeline.sv
 ${CVA6_REPO_DIR}/core/cva6_rvfi_probes.sv
 ${CVA6_REPO_DIR}/core/alu.sv
 ${CVA6_REPO_DIR}/core/alu_wrapper.sv
@@ -267,10 +271,9 @@ ${CVA6_REPO_DIR}/core/cache_subsystem/cva6_hpdcache_if_adapter.sv
 ${CVA6_REPO_DIR}/core/cache_subsystem/cva6_hpdcache_wrapper.sv
 ${CVA6_REPO_DIR}/core/cache_subsystem/cva6_hpicache_if_adapter.sv
 ${CVA6_REPO_DIR}/core/cache_subsystem/cva6_hpicache_wrapper.sv
-${CVA6_REPO_DIR}/core/cache_subsystem/cva6_multicore_hpdcache_wrapper.sv
-${CVA6_REPO_DIR}/core/cva6_multicore.sv
 ${CVA6_REPO_DIR}/core/cache_subsystem/cva6_multicore_hpdcache_subsystem.sv
 ${CVA6_REPO_DIR}/core/cache_subsystem/cva6_multicore_hpdcache_subsystem_axi_arbiter.sv
+${CVA6_REPO_DIR}/core/cache_subsystem/cva6_multicore_hpdcache_wrapper.sv
 ${HPDCACHE_DIR}/rtl/src/common/macros/behav/hpdcache_sram_ecc_1rw.sv
 ${HPDCACHE_DIR}/rtl/src/common/macros/behav/hpdcache_sram_wbyteenable_ecc_1rw.sv
 ${HPDCACHE_DIR}/rtl/src/common/macros/behav/hpdcache_sram_wmask_ecc_1rw.sv
@@ -293,6 +296,7 @@ ${CVA6_REPO_DIR}/core/dcls_common_bht.sv
 // APU / SoC standalone components
 ${CVA6_REPO_DIR}/core/cva6_rvfi.sv
 ${CVA6_REPO_DIR}/corev_apu/src/ariane.sv
+${CVA6_REPO_DIR}/corev_apu/src/ariane_multicore.sv
 ${CVA6_REPO_DIR}/corev_apu/clint/axi_lite_interface.sv
 ${CVA6_REPO_DIR}/corev_apu/clint/clint.sv
 ${CVA6_REPO_DIR}/corev_apu/fpga/src/axi2apb/src/axi2apb_64_32.sv
@@ -328,6 +332,7 @@ ${CVA6_REPO_DIR}/corev_apu/rv_plic/rtl/rv_plic_gateway.sv
 ${CVA6_REPO_DIR}/corev_apu/rv_plic/rtl/plic_regmap.sv
 ${CVA6_REPO_DIR}/corev_apu/rv_plic/rtl/plic_top.sv
 ${CVA6_REPO_DIR}/corev_apu/riscv-dbg/debug_rom/debug_rom.sv
+${CVA6_REPO_DIR}/corev_apu/riscv-dbg/debug_rom/debug_rom_one_scratch.sv
 ${CVA6_REPO_DIR}/corev_apu/register_interface/src/apb_to_reg.sv
 ${CVA6_REPO_DIR}/vendor/pulp-platform/axi/src/axi_multicut.sv
 ${CVA6_REPO_DIR}/vendor/pulp-platform/common_cells/src/rstgen_bypass.sv

@@ -15,6 +15,7 @@ licence: [Vivado prerequisites](../../flows/README.md#vivado-prerequisites).
 | [Genesys 2](https://reference.digilentinc.com/reference/programmable-logic/genesys-2/reference-manual) | Xilinx Kintex-7 | `fpga_linux_cv32a6`, `fpga_linux_cv64a6` | `vivado-fpga-*` |
 | [Agilex 7 Development Kit](https://www.intel.la/content/www/xl/es/products/details/fpga/development-kits/agilex/agf014.html) | Intel/Altera | `fpga_linux_cv64a6` | `quartus-fpga-*` |
 | [ZCU104](https://www.amd.com/en/products/adaptive-socs-and-fpgas/evaluation-boards/zcu104.html) | AMD Zynq UltraScale+ MPSoC | `fpga_linux_zcu104` | `vivado-fpga-*` |
+| [KR260](https://www.amd.com/en/products/system-on-modules/kria/k26/kr260-robotics-starter-kit.html) | AMD Zynq UltraScale+ K26 (Kria SOM) | `fpga_linux_kr260` | `vivado-fpga-*` |
 | [PYNQ-Z2](https://www.amd.com/en/corporate/university-program/aup-boards/pynq-z2.html) | Xilinx Zynq-7000 | `fpga_linux_pynq_z2` | `vivado-fpga-*` |
 
 `kc705`, `vc707` and `nexys_video` also build with `vivado-fpga-build
@@ -31,7 +32,7 @@ The Agilex 7 design (`cva6_altera`, Quartus Prime Pro 24.1) contains a
 DDR4 controller, the JTAG debug port, the boot ROM, a JTAG UART and GPIOs
 on the LEDs.
 
-### ZCU104 and PYNQ-Z2 (this fork)
+### ZCU104, KR260 and PYNQ-Z2 (this fork)
 
 The Zynq boards of this fork declare their peripherals in a generated
 block design rather than in the nine IP cores of the seven-series boards
@@ -51,6 +52,27 @@ block design rather than in the nine IP cores of the seven-series boards
   is needed), the AMD AXI Ethernet MAC on the first port of a
   [CN0506 FMC module](https://www.analog.com/en/resources/reference-designs/circuits-from-the-lab/cn0506.html)
   in the flavours that carry it, and GPIOs on the LEDs.
+
+- **KR260** — the Kria K26 SOM of the KR260 Robotics Starter Kit, on its
+  carrier board. It reuses the CVA6 configuration of the ZCU104 (`rv64gc`
+  with the hypervisor extension, HPDcache in write-through) under its own
+  target name, so that `cook.py` indexes the bitstream, the bootloader and
+  the regressions by the board the image is built for. The block design
+  clocks the core at 60 MHz out of the 33.333 MHz oscillator of the SOM, and
+  the SPI controller of the SD card on 50 MHz of its own. It contains the
+  processing system of the K26, the JTAG port, the boot ROM with the zero
+  stage bootloader, a UART on PMOD1 (a
+  [PMOD-USB-UART adapter](https://digilent.com/reference/pmod/pmodusbuart/start)
+  is needed), that SPI controller on PMOD2 for the SD card, and no LEDs; the
+  device tree advertises no Ethernet controller, even though the block
+  design still instantiates the AMD AXI Ethernet. The entry of the board in
+  `flows/utils/fpga_board.py` declares no JTAG device, so
+  `vivado-fpga-program` refuses it: like the other Zynq boards of this fork
+  it is programmed from the hardware manager (below). Its bitstream has one
+  hart, as `corev_apu/fpga/src/ariane_xilinx.sv` fixes `NrHarts` and
+  `NR_CORES` at 1 whatever the board: the two-hart regressions of this fork,
+  `./cook.py testharness-regression -r multicore`, take the multicore SoC in
+  Verilator on the preset of the ZCU104, not in the fabric.
 
 - **PYNQ-Z2** — tested on Vivado 2024.1 at a degraded 25 MHz core clock
   (50 MHz on the interconnect, to keep memory and peripherals fast). The
@@ -141,8 +163,8 @@ board).
 ### Flashing the MPSoC boards of this fork
 
 The Zynq boards are programmed from Vivado instead: open the hardware
-manager, connect to the board, right-click on the MPSoC node
-(`xczu7ev_0` on the ZCU104) in the Hardware tab, select
+manager, connect to the board, right-click on the MPSoC node (`xczu7ev_0` on
+the ZCU104, the `xck26` node on the KR260) in the Hardware tab, select
 `ariane_xilinx.bit` and press OK. Flashing takes a couple of seconds and
 booting begins as soon as it is done.
 
@@ -173,7 +195,9 @@ the Linux image toolchain is the fork of
 [cva6-sdk](https://github.com/NicolasDerumigny/cva6-sdk), and the USB
 serial device is probably not `/dev/ttyUSB0` because the host sees the
 board's programming interface first — on the ZCU104 it is
-`/dev/ttyUSB3`.
+`/dev/ttyUSB3`. The console of the KR260 is the fabric-side UART on its
+PMOD1, not a connector of the carrier, so it is whatever device the adapter
+you wire up enumerates as.
 
 ## Agilex 7
 
@@ -330,7 +354,8 @@ OpenOCD versions:
 
 - Copy `corev_apu/fpga/ariane-mpsoc.cfg` to the board.
 - Edit `xlnx_axi_xvc dev_addr 0xZZZZZZZ` to the AXI-JTAG address of the
-  board: `0xA0000000` on the ZCU104, `0x43C00000` on the PYNQ-Z2.
+  board: `0xA0000000` on the ZCU104 and the KR260, `0x43C00000` on the
+  PYNQ-Z2.
 - On the single-core flavours, delete every line naming the second hart:
   its `target create`, its `riscv set_mem_access`, `$_TARGETNAME_1` in the
   `target smp` line, and its two `configure` lines.

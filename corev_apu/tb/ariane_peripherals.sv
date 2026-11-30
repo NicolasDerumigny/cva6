@@ -21,7 +21,8 @@ module ariane_peripherals #(
     parameter bit InclSPI      = 0,
     parameter bit InclEthernet = 0,
     parameter bit InclGPIO     = 0,
-    parameter bit InclTimer    = 1
+    parameter bit InclTimer    = 1,
+    parameter int NR_CORES     = 2
 ) (
     input  logic       clk_i           , // Clock
     input  logic       rst_ni          , // Asynchronous reset active low
@@ -30,7 +31,7 @@ module ariane_peripherals #(
     AXI_BUS.Slave      spi             ,
     AXI_BUS.Slave      ethernet        ,
     AXI_BUS.Slave      timer           ,
-    output logic [1:0] irq_o           ,
+    output logic [NR_CORES*2-1:0] irq_o           ,
     // UART
     input  logic       rx_i            ,
     output logic       tx_o            ,
@@ -167,7 +168,7 @@ module ariane_peripherals #(
 
     plic_top #(
       .N_SOURCE    ( ariane_soc::NumSources  ),
-      .N_TARGET    ( ariane_soc::NumTargets  ),
+      .N_TARGET    ( NR_CORES * 2  ),
       .MAX_PRIO    ( ariane_soc::MaxPriority ),
       .reg_req_t   ( plic_req_t              ),
       .reg_rsp_t   ( plic_rsp_t              )

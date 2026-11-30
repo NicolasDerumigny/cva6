@@ -30,12 +30,23 @@ corev_apu/fpga/work-fpga
 corev_apu/fpga/reports/
 corev_apu/fpga/ariane.xpr
 corev_apu/fpga/ariane.cache/
-corev_apu/fpga/ariane.hw/
+# Vivado regenerates all of these from the sources under corev_apu/fpga, and
+# the block design from the scripts under
+# corev_apu/fpga/scripts/block_designs: the whole project directory, ariane.srcs/
+# (SoC.bd and the .xci IP configs) included, is therefore generated, not tracked.
 corev_apu/fpga/ariane.gen/
+corev_apu/fpga/ariane.hw/
+corev_apu/fpga/ariane.ip_user_files/
 corev_apu/fpga/ariane.runs/
+corev_apu/fpga/ariane.sim/
 corev_apu/fpga/ariane.srcs/
+corev_apu/fpga/*.str
+corev_apu/fpga/*.mif
 corev_apu/fpga/.Xil/
 corev_apu/fpga/mode*
+# The bootrom image is built by corev_apu/bootrom/Makefile (from bootrom.S and
+# gen_rom.py), so it is an artifact rather than a source.
+corev_apu/bootrom/bootrom.bin
 stdout/
 work-dpi/
 tb/riscv-isa-sim/
@@ -59,3 +70,7 @@ verdiRestore.tcl
 /verif/sim/iti.traces
 /verif/sim/verilator.fst.hier
 *.ip_user_files
+verible.filelist
+*.pb
+*.trace
+.vimrc

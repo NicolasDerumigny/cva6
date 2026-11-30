@@ -218,9 +218,14 @@ the data cache enough AXI identifiers for two harts too: the multicore mux gives
 the shared L1d `AxiIdWidth - clog2(NrHarts + 1)` of them and HPDcache needs one
 per entry of its miss handler plus the all-ones one it keeps for its uncacheable
 accesses, which a preset at `AxiIdWidth` 5, such as `fpga_linux_cv64a6`, cannot
-carry. The hypervisor tests of `verif/tests/custom/rvh`, needing a target whose
-ISA carries H, are the other regression of the same macro: `-r hypervisor`, on
-the upstream `profile_rva23s64`.
+carry. The two tests which need a memory that answers late are a list of their
+own, `verif/tests/testlist_multicore_lsu.yaml`: their row of that table
+elaborates their SoC with `--mem-input-delay 15 --mem-output-delay 15`. Since
+that memory is what makes them slow, the list also gives them more cycles than
+the two million a run gets by default, through the `sim_cycles` of their entry.
+The hypervisor tests of `verif/tests/custom/rvh`, needing a target whose ISA
+carries H, are the other regression of the same macro: `-r hypervisor`, on the
+upstream `profile_rva23s64`.
 
 Editing those programs is easier when the indexer sees the flags the build uses:
 `--generate-compile-commands` makes `sw-compile-testlist` write a
@@ -230,14 +235,16 @@ command line the build recorded in its own directory. clangd needs
 
 Status of the last check, on Verilator 5.050 and `fpga_linux_zcu104` with two
 harts: the three tests of `testlist_multicore.yaml` pass on a plain memory,
-taking 41, 260 and 459 kcycles. The hypervisor list does not pass:
-`hypervisor_satp`, `hypervisor_vsatp` and `hypervisor_hgatp` fail on the H
-targets, at the check which expects a fetch from a page the page table does not
-make executable to fault, the hart having run to that point. The page table
-walker refuses a page without its execute bit when it fills the instruction
-lookaside buffer, so only a walk can raise that fault: either the entry for the
-page outlives the `sfence.vma` meant to drop it, or the store which lowered the
-bit never reached the cache the walk reads.
+taking 41, 260 and 459 kcycles, and the two of `testlist_multicore_lsu.yaml`
+pass on a memory which answers fifteen cycles late on each way, taking 6.3 and
+5.3 Mcycles. The hypervisor list does not pass: `hypervisor_satp`,
+`hypervisor_vsatp` and `hypervisor_hgatp` fail on the H targets, at the check
+which expects a fetch from a page the page table does not make executable to
+fault, the hart having run to that point. The page table walker refuses a page
+without its execute bit when it fills the instruction lookaside buffer, so only
+a walk can raise that fault: either the entry for the page outlives the
+`sfence.vma` meant to drop it, or the store which lowered the bit never reached
+the cache the walk reads.
 
 ### Benchmarks
 

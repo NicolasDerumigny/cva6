@@ -10,6 +10,7 @@
 # Please refer to flows/README.md to add target
 
 from pathlib import Path
+import json
 import yaml
 import typer
 from flows.recipes.sw_compile import sw_compile
@@ -65,6 +66,12 @@ def sw_compile_testlist(
     quiet: bool = typer.Option(
         False, "--quiet", "-q", help="Suppress output (errors only)"
     ),
+    generate_compile_commands: bool = typer.Option(
+        False,
+        "--generate-compile-commands",
+        help="Write a compile_commands.json next to the sources of each test,"
+        " for clangd and other indexers",
+    ),
 ):
     """
     Build Test lists.
@@ -88,10 +95,17 @@ def sw_compile_testlist(
             "test_name": test_name,
             "march": march,
             "mabi": mabi,
+            "generate_compile_commands": generate_compile_commands,
         },
         quiet=quiet,
     )
     results = report.metric("Compilation results")
+
+    # Entries of the clangd database which --generate-compile-commands writes,
+    # grouped by the directory of the sources: an indexer looks the database up
+    # from the file it is indexing, so it belongs beside them (and
+    # compile_commands.json is ignored by git anyway).
+    compile_commands: dict[Path, list] = {}
 
     # Detect LLVM mode to select llvm_opts instead of gcc_opts in testlists
     # (same detection as in sw_compile)
@@ -199,11 +213,42 @@ def sw_compile_testlist(
                 results.add_row(
                     status="pass", test=test_file_name, report=str(child_report)
                 )
+                if generate_compile_commands:
+                    # The command sw_compile ran, kept by it next to the ELF. Its
+                    # -I paths are relative to the repository root, which is where
+                    # cook.py runs, hence the "directory" below -- the shell script
+                    # this option replaces had to rewrite them to absolute paths
+                    # because it declared the test directory instead.
+                    command_file = compile_root / test_file_name / "compile.command"
+                    if not command_file.is_file():
+                        report.warning(f"{test_file_name}: no compile.command")
+                        continue
+                    command = command_file.read_text(encoding="utf-8").strip()
+                    for src in src_file_name:
+                        source = Path(src)
+                        if not source.is_file():
+                            report.warning(f"{test_file_name}: {source} not a file")
+                            continue
+                        compile_commands.setdefault(source.parent, []).append(
+                            {
+                                "directory": str(repo_dir),
+                                "file": str(source),
+                                "command": command,
+                            }
+                        )
             except typer.Exit:
                 report.error(f"{test['test']}: Return Error")
                 results.add_row(
                     status="fail", test=test_file_name, report=str(child_report)
                 )
+
+    # ==========================================================
+    # CLANGD DATABASE
+    # ==========================================================
+    for directory, entries in compile_commands.items():
+        database = directory / "compile_commands.json"
+        database.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+        report.info(f"{database}: {len(entries)} entries")
 
     # ==========================================================
     # BUILD REPORT

@@ -10,6 +10,7 @@
 # Please refer to flows/README.md to add target
 
 from pathlib import Path
+import shlex
 import shutil
 import typer
 from flows.utils.config_loader import load_compiler_config
@@ -247,6 +248,13 @@ def sw_compile(
                 f"compiler-rt builtins not found ({rtlib_path}), "
                 "link may fail on missing builtins (e.g. __umoddi3)",
             )
+
+    # Kept next to the objects they produced, as in the Verilator recipe: a
+    # build directory cannot be reproduced without the command line, and
+    # sw-compile-testlist reuses it to write the clangd compile database.
+    (compile_dir / "compile.command").write_text(
+        shlex.join(compile_cmd) + "\n", encoding="utf-8"
+    )
 
     run_cmd(
         cmd=compile_cmd,

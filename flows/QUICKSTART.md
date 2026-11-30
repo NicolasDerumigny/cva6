@@ -222,6 +222,12 @@ carry. The hypervisor tests of `verif/tests/custom/rvh`, needing a target whose
 ISA carries H, are the other regression of the same macro: `-r hypervisor`, on
 the upstream `profile_rva23s64`.
 
+Editing those programs is easier when the indexer sees the flags the build uses:
+`--generate-compile-commands` makes `sw-compile-testlist` write a
+`compile_commands.json` beside the sources of every test it compiled, from the
+command line the build recorded in its own directory. clangd needs
+`--query-driver=<the cross gcc>` to add the headers of a cross compiler to them.
+
 Status of the last check, on Verilator 5.050 and `fpga_linux_zcu104` with two
 harts: the three tests of `testlist_multicore.yaml` pass on a plain memory,
 taking 41, 260 and 459 kcycles. The hypervisor list does not pass:

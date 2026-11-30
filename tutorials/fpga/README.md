@@ -76,7 +76,12 @@ block design rather than in the nine IP cores of the seven-series boards
   [PMOD-USB-UART adapter](https://digilent.com/reference/pmod/pmodusbuart/start)
   is needed), that SPI controller on PMOD2 for the SD card, and no LEDs; the
   device tree advertises no Ethernet controller, even though the block
-  design still instantiates the AMD AXI Ethernet. The entry of the board in
+  design still instantiates the AMD AXI Ethernet. Its [1 GiB of
+  RAM](../../corev_apu/fpga/src/verilog_wrappers/utils/axi_offset_positive.v)
+  sits at the `0x8_0000_0000` of the K26 rather than at the `0x8000_0000` of
+  the other boards, which `ram_offset_positive` makes up for by adding the
+  difference to the addresses the fabric issues: the design and its device
+  tree keep the `0x8000_0000` base. The entry of the board in
   `flows/utils/fpga_board.py` declares no JTAG device, so
   `vivado-fpga-program` refuses it: like the other Zynq boards of this fork
   it is programmed from the hardware manager (below). Its bitstream has one

@@ -1594,6 +1594,12 @@ sources after the include to overload the common list.
   --mcs
 ```
 
+**Vivado logs:** the recipe prints the `ERROR:`, `CRITICAL WARNING:` and
+Vivado `INFO:` lines of the run and leaves everything else in the log files
+of its output directory (`vivado.log`, one `ip_<core>.log` per generated IP
+core, `write_cfgmem.log`). `./cook.py --verbose vivado-fpga-build ...`
+streams the whole of what Vivado said on the console as it runs.
+
 **Output:** `build/<target>/fpga/<board>/ariane_xilinx.bit` (+ `.mcs`,
 the Vivado reports and the generated netlists)
 

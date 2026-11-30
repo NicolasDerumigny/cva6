@@ -1,0 +1,30 @@
+// Copyright 2026 Inria
+//
+// Licensed under the Solderpad Hardware Licence, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// SPDX-License-Identifier: Apache-2.0 WITH SHL-2.0
+// You may obtain a copy of the License at https://solderpad.org/licenses/
+//
+// Original Author: Nicolas Derumigny (nicolas.derumigny@inria.fr)
+
+// RTL sources of the Xilinx FPGA Block Design wrappers, read by `vivado-fpga-build`.
+// Add target specific sources below the include to overload the common list.
+
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/ariane/ariane_peripherals_wrapper.sv
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/ariane/axi_id_serialize_wrapper.sv
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/ariane/clint_wrapper.sv
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/ariane/cva6_wrapper.sv
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/ariane/debug_module_wrapper.sv
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/ariane/axi_xbar_interface_wrapper.sv
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/block_design_wrappers/bootrom_wrapper.v
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/block_design_wrappers/ariane_xlnx_mapper.svh
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/block_design_wrappers/axi_id_serialize_wrapper_verilog.v
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/block_design_wrappers/axi_riscv_atomics_wrapper_verilog.v
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/block_design_wrappers/clint_wrapper_verilog.v
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/block_design_wrappers/cva6_wrapper_verilog.v
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/block_design_wrappers/debug_module_wrapper_verilog.v
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/block_design_wrappers/ariane_peripherals_wrapper_verilog.v
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/block_design_wrappers/axi_riscv_amo_wrapper_verilog.v
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/block_design_wrappers/axi_xbar_interface_verilog.v
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/utils/axi_offset.v
+${CVA6_REPO_DIR}/corev_apu/fpga/src/verilog_wrappers/utils/axi_offset_positive.v

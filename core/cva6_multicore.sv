@@ -53,7 +53,7 @@ module cva6_multicore
     parameter int unsigned AxiDataWidth = CVA6Cfg.AxiDataWidth,
     parameter int unsigned AxiIdWidth = CVA6Cfg.AxiIdWidth,
     parameter int unsigned NrHarts = 0,
-    parameter int unsigned SharedFPU = 0,
+    parameter int unsigned SharedFPU = 1,
 
     // ----- Cache types -----
     // cache request ports

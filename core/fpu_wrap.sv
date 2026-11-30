@@ -548,7 +548,7 @@ module fpu_wrap
         .simd_mask_i   (1'b1),
         .in_valid_i    (fpu_in_valid),
         .in_ready_o    (fpu_in_ready),
-        .flush_i,
+        .flush_i       ({1'b0, flush_i}),
         .result_o,
         .status_o      (fpu_status),
         .tag_o         (fpu_trans_id_o),

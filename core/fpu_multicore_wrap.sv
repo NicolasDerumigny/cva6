@@ -18,14 +18,20 @@ module fpu_multicore_wrap
 #(
     parameter config_pkg::cva6_cfg_t CVA6Cfg = config_pkg::cva6_cfg_empty,
     parameter type exception_t = logic,
-    parameter type fu_data_sf_t = logic
+    parameter type fu_data_sf_t = logic,
+    // Harts sharing this FPU: flush_i carries one flush per hart
+    parameter unsigned NrHarts = 2
 ) (
-    input  logic        clk_i,
-    input  logic        rst_ni,
-    input  logic        flush_i,
-    input  logic        fpu_valid_i,
-    output logic        fpu_ready_o,
-    input  fu_data_sf_t fu_data_i,
+    input  logic                   clk_i,
+    input  logic                   rst_ni,
+    // One flush line per hart: a hart can only ever kill the transactions it issued itself
+    input  logic [NrHarts-1:0]     flush_i,
+    input  logic                   fpu_valid_i,
+    output logic                   fpu_ready_o,
+    // Ready the wrapper gives in the next cycle. It is the token the shared FPU needs to
+    // know in advance whether a transaction it presents then will be taken.
+    output logic                   fpu_ready_next_o,
+    input  fu_data_sf_t            fu_data_i,
 
     input  logic       [                    1:0] fpu_fmt_i,
     input  logic       [                    2:0] fpu_rm_i,
@@ -435,6 +441,9 @@ module fpu_multicore_wrap
     assign fpu_ready_o = fpu_ready_q;
 
     always_comb begin : p_inputFSM
+      automatic logic [CVA6Cfg.TRANS_ID_BITS:0] held_tag;  // transaction the wrapper keeps
+      automatic logic held_flush;  // is its own hart asking for it to be dropped?
+
       // Default Values
       fpu_ready_d  = 1'b0;
       fpu_in_valid = 1'b0;
@@ -469,12 +478,24 @@ module fpu_multicore_wrap
         default: ;
       endcase
 
-      // Flushing will override issue and go back to idle
-      if (flush_i) begin
-        state_d = READY;
+      // A flush only reaches the transaction this wrapper keeps, and only when it comes
+      // from the hart which owns it: the transaction of the other hart stays where it is,
+      // and the FPU takes care of killing what it has in flight itself. The transaction we
+      // keep is the one in the holding register while we stall, the one at the inputs then.
+      held_tag   = use_hold ? fpu_tag_q : fpu_tag_d;
+      held_flush = flush_i[held_tag[CVA6Cfg.TRANS_ID_BITS]];
+      if (held_flush) begin
+        state_d      = READY;
+        fpu_in_valid = 1'b0;  // nothing is handed over to the FPU
+        hold_inputs  = 1'b0;  // nor kept in the holding register
       end
 
     end
+
+    // The ready of the next cycle is the one which is registered below: it is what the
+    // shared FPU needs to know, one cycle ahead, whether a transaction it presents then
+    // is taken by the wrapper.
+    assign fpu_ready_next_o = fpu_ready_d;
 
     // Buffer register and FSM state holding
     always_ff @(posedge clk_i or negedge rst_ni) begin : fp_hold_reg
@@ -539,7 +560,8 @@ module fpu_multicore_wrap
     fpnew_top #(
         .Features      (FPU_FEATURES),
         .Implementation(FPU_IMPLEMENTATION),
-        .TagType       (logic [CVA6Cfg.TRANS_ID_BITS:0])
+        .TagType       (logic [CVA6Cfg.TRANS_ID_BITS:0]),
+        .NrHarts       (unsigned'(NrHarts))
     ) i_fpnew_bulk (
         .clk_i,
         .rst_ni,

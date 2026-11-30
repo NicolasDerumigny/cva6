@@ -36,23 +36,15 @@ module shared_fpu
     logic [CVA6Cfg.TRANS_ID_BITS:0] trans_id;
   } fu_data_sf_t;
 
-  // fpu payload state
-  typedef enum logic [2:0] {
-    COMPLETED,  // 2'b00 - Transaction finished or killed (won't trigger replay)
-    VALID,      // 2'b01 - New transaction ready to be issued to FPU
-    ISSUED,     // 2'b11 - Transaction active in FPU
-    INVALID
-  } payload_state_t;
-
-  // fpu payload for gigant buffers
+  // fpu payload which waits in the buffer of the shared FPU. The hart which owns a
+  // transaction is not stored separately: it travels with the transaction, in the most
+  // significant bit of its tag, which is also what the FPU uses to tell the harts apart.
   typedef struct packed {
-    logic [CVA6Cfg.NrIssuePorts-1:0] fpu_valid_i;
-    logic [1:0]                      fpu_fmt_i;
-    logic [2:0]                      fpu_rm_i;
-    logic [2:0]                      fpu_frm_i;
-    logic [6:0]                      fpu_prec_i;
-    fu_data_sf_t                     fpu_data_mod;
-    payload_state_t                  state;
+    logic [1:0]  fpu_fmt_i;
+    logic [2:0]  fpu_rm_i;
+    logic [2:0]  fpu_frm_i;
+    logic [6:0]  fpu_prec_i;
+    fu_data_sf_t fpu_data_mod;
   } fpu_payload;
 
   logic                                   internal_flush_i;
@@ -140,64 +132,148 @@ module shared_fpu
     assign fpu_early_valid_o[0] = internal_fpu_early_valid_o;
 
   end else begin : gen_multicore_shared_fpu
-    // Buffer needs 2^(TRANS_ID_BITS+1) entries for 4-bit transaction ID
-    fpu_payload [(2**(CVA6Cfg.TRANS_ID_BITS+1))-1:0] payload_buffer = '0;
+    // ---------------------------------------------------------
+    // Declarations
+    // ---------------------------------------------------------
+    logic [NrHarts-1:0] req;  // a transaction is waiting at the inputs
+    fpu_payload new_payload[NrHarts];
 
+    fpu_payload buf_payload_q;  // the transaction which waits
+    logic buf_valid_q;
+    fpu_payload buf_payload_d;
+    logic buf_valid_d;
+
+    logic rr_q;  // core which goes first when both cores issue in the same cycle
+    logic buf_core;  // hart which owns the transaction which waits
+    logic buf_live;  // ... and its core has not flushed it away
+    logic sel_core;  // hart whose transaction goes straight to the FPU
+    logic served_core;  // hart whose transaction the FPU took
+    logic sel_buf, sel_new, fpu_in_valid;
+    logic room_one, room_both, token_core;
+
+    logic                                  internal_fpu_ready_next_o;
+    logic                                  fpu_valid_mod;
+    logic        [CVA6Cfg.TRANS_ID_BITS:0] fpu_trans_id_mod;
+    logic        [       CVA6Cfg.XLEN-1:0] fpu_result_mod;
+    logic        [CVA6Cfg.TRANS_ID_BITS:0] fpu_early_trans_id_mod;
+    fu_data_sf_t                           fpu_data_mod;
 
     // ---------------------------------------------------------
-    // ID Masks and Input Preparation
+    // Transactions coming from the cores
     // ---------------------------------------------------------
-    localparam int BUFFER_SIZE = 1 << (CVA6Cfg.TRANS_ID_BITS + 1);
-    localparam int ENTRIES_PER_CORE = 1 << CVA6Cfg.TRANS_ID_BITS;
-    localparam int CORE_1_BASE_INDEX = ENTRIES_PER_CORE;
-
-    localparam logic [CVA6Cfg.TRANS_ID_BITS:0] ID_MASK_CORE_0 = '0;
-    localparam logic [CVA6Cfg.TRANS_ID_BITS:0] ID_MASK_CORE_1 = (1'b1 << CVA6Cfg.TRANS_ID_BITS);
-
-    fu_data_sf_t               fpu_data_mod;
-    logic        [NrHarts-1:0] valid_inputs;
-
+    // The tag of a transaction gets one more bit, the hart which issued it: the FPU is
+    // shared, and it tells the harts apart by that bit alone - which is why the shared FPU
+    // serves at most two harts, as fpnew_pkg::HART_BITS says.
     always_comb begin
-      valid_inputs[0] = fpu_valid_i[0][0];
-      valid_inputs[1] = fpu_valid_i[1][0];
-    end
-
-    // ---------------------------------------------------------
-    // Single-Tier Round-Robin Arbiter
-    // ---------------------------------------------------------
-    logic [        BUFFER_SIZE-1:0] req_valid;
-    logic [CVA6Cfg.TRANS_ID_BITS:0] rr_pointer;
-    logic                           replay_valid;
-    logic [CVA6Cfg.TRANS_ID_BITS:0] replay_index;
-
-    // 1. Map all VALID states to request vector
-    always_comb begin
-      for (int i = 0; i < BUFFER_SIZE; i++) begin
-        req_valid[i] = (payload_buffer[i].state == VALID);
+      req = '0;
+      for (int hart = 0; hart < int'(NrHarts); hart++) begin
+        // A transaction issued by a core which is flushing is dropped: the core discards
+        // the instruction behind it and issues it again once it resumes.
+        req[hart]                                = fpu_valid_i[hart][0] & ~flush_i[hart];
+        new_payload[hart]                        = '0;
+        new_payload[hart].fpu_fmt_i              = fpu_fmt_i[hart];
+        new_payload[hart].fpu_rm_i               = fpu_rm_i[hart];
+        new_payload[hart].fpu_frm_i              = fpu_frm_i[hart];
+        new_payload[hart].fpu_prec_i             = fpu_prec_i[hart];
+        new_payload[hart].fpu_data_mod.fu        = fu_data_i[hart].fu;
+        new_payload[hart].fpu_data_mod.operation = fu_data_i[hart].operation;
+        new_payload[hart].fpu_data_mod.operand_a = fu_data_i[hart].operand_a;
+        new_payload[hart].fpu_data_mod.operand_b = fu_data_i[hart].operand_b;
+        new_payload[hart].fpu_data_mod.imm       = fu_data_i[hart].imm;
+        new_payload[hart].fpu_data_mod.trans_id  = {hart[0], fu_data_i[hart].trans_id};
       end
     end
 
-    // 2. Circular priority search
-    always_comb begin
-      replay_valid = 1'b0;
-      replay_index = '0;
+    // ---------------------------------------------------------
+    // Buffer
+    // ---------------------------------------------------------
+    // The FPU takes one transaction per cycle, so of the transactions which arrive in one
+    // cycle at most one has to wait: the one which is not the fpu_in_valid that is presented
+    // then. A single entry is hence enough, and it is only ever written with a transaction
+    // whose core was given a token for it in the previous cycle (see below).
 
-      for (int i = 0; i < BUFFER_SIZE; i++) begin
-        int idx = (rr_pointer + i) % BUFFER_SIZE;
-        if (req_valid[idx]) begin
-          replay_valid = 1'b1;
-          replay_index = idx[CVA6Cfg.TRANS_ID_BITS:0];
-          break;
+    // The transaction waiting in the buffer is killed by the flush of its own core, and by
+    // that one only: the flush of the other core leaves it in place, it is still to be run.
+    assign buf_core     = buf_payload_q.fpu_data_mod.trans_id[CVA6Cfg.TRANS_ID_BITS];
+    assign buf_live     = buf_valid_q & ~flush_i[buf_core];
+
+    // The core whose transaction goes straight to the FPU when both cores issue at once
+    assign sel_core     = (req[0] & req[1]) ? rr_q : (req[0] ? 1'b0 : 1'b1);
+
+    // The buffer goes first when it holds something: it has nowhere else to go, and a core
+    // cannot issue again while its own transaction waits there.
+    assign sel_buf      = buf_live;
+    assign sel_new      = ~buf_live & (req[0] | req[1]);
+    // The FPU is only offered a transaction in a cycle in which it says it takes one, so
+    // that a transaction is never left between the two halves of the handshake.
+    assign fpu_in_valid = (sel_buf | sel_new) & internal_fpu_ready_o;
+
+    // ---------------------------------------------------------
+    // Next state of the buffer
+    // ---------------------------------------------------------
+    always_comb begin
+      buf_payload_d = buf_payload_q;
+
+      if (buf_live) begin
+        // The transaction which waits is presented to the FPU: it stays until it is taken,
+        // and once it is gone an incoming transaction may take its place.
+        if (fpu_in_valid) begin
+          buf_valid_d   = req[0] | req[1];
+          buf_payload_d = req[0] ? new_payload[0] : new_payload[1];
+        end else begin
+          buf_valid_d = 1'b1;
         end
+      end else if (sel_new) begin
+        // A transaction from a core goes straight to the FPU. The transaction of the other
+        // core, if there is one, waits here. A transaction which the FPU does not take comes
+        // back here as well, and then it is alone: both cores are only given a token when the
+        // FPU is ready for one of the two (see the tokens below).
+        if (fpu_in_valid) begin
+          buf_valid_d   = req[0] & req[1];
+          buf_payload_d = rr_q ? new_payload[0] : new_payload[1];
+        end else begin
+          buf_valid_d   = 1'b1;
+          buf_payload_d = new_payload[sel_core];
+        end
+      end else begin
+        // Nothing waiting, nothing arriving: the buffer is empty, killed transactions
+        // included.
+        buf_valid_d = 1'b0;
       end
     end
 
     // ---------------------------------------------------------
-    // Arbiter Output Logic: Forward Selected Transaction to FPU
+    // Tokens for the cores
+    // ---------------------------------------------------------
+    // A core which is given a token in this cycle issues its transaction in the next one,
+    // and we have to make room for it then. Room is the buffer, or the FPU taking the
+    // transaction as we present it - which is only known one cycle ahead through the ready
+    // the wrapper announces. Both cores may be given a token in the same cycle only when
+    // one of the two transactions can go to the FPU right away and the buffer is free to
+    // keep the other one; otherwise a single core is given a token, and the one which is
+    // already issuing gets it, so that a lone core keeps running one transaction per cycle.
+    assign room_one  = ~buf_valid_d;
+    assign room_both = room_one & internal_fpu_ready_next_o;
+
+    always_comb begin
+      // The core which is issuing gets the token, so that a lone core keeps its one
+      // transaction per cycle; when both are, or neither is, the round-robin decides.
+      if (req[0] & ~req[1]) begin
+        token_core = 1'b0;
+      end else if (req[1] & ~req[0]) begin
+        token_core = 1'b1;
+      end else begin
+        token_core = rr_q;
+      end
+    end
+
+    assign fpu_ready_o[0] = CVA6Cfg.FpPresent & room_one & (room_both | ~token_core);
+    assign fpu_ready_o[1] = CVA6Cfg.FpPresent & room_one & (room_both | token_core);
+
+    // ---------------------------------------------------------
+    // Transaction offered to the FPU
     // ---------------------------------------------------------
     always_comb begin
-      // Default outputs
-      internal_flush_i     = 1'b0;
       internal_fpu_valid_i = '0;
       internal_fpu_fmt_i   = '0;
       internal_fpu_rm_i    = '0;
@@ -205,155 +281,62 @@ module shared_fpu
       internal_fpu_prec_i  = '0;
       fpu_data_mod         = '0;
 
-      // If two-tier arbiter selected a transaction, forward it to FPU
-      if (replay_valid) begin
-        internal_fpu_valid_i = payload_buffer[replay_index].fpu_valid_i;
-        fpu_data_mod         = payload_buffer[replay_index].fpu_data_mod;
-        internal_fpu_fmt_i   = payload_buffer[replay_index].fpu_fmt_i;
-        internal_fpu_rm_i    = payload_buffer[replay_index].fpu_rm_i;
-        internal_fpu_frm_i   = payload_buffer[replay_index].fpu_frm_i;
-        internal_fpu_prec_i  = payload_buffer[replay_index].fpu_prec_i;
+      if (sel_buf) begin
+        internal_fpu_fmt_i  = buf_payload_q.fpu_fmt_i;
+        internal_fpu_rm_i   = buf_payload_q.fpu_rm_i;
+        internal_fpu_frm_i  = buf_payload_q.fpu_frm_i;
+        internal_fpu_prec_i = buf_payload_q.fpu_prec_i;
+        fpu_data_mod        = buf_payload_q.fpu_data_mod;
+      end else if (sel_new) begin
+        internal_fpu_fmt_i  = new_payload[sel_core].fpu_fmt_i;
+        internal_fpu_rm_i   = new_payload[sel_core].fpu_rm_i;
+        internal_fpu_frm_i  = new_payload[sel_core].fpu_frm_i;
+        internal_fpu_prec_i = new_payload[sel_core].fpu_prec_i;
+        fpu_data_mod        = new_payload[sel_core].fpu_data_mod;
       end
-    end
 
-
-    // ---------------------------------------------------------
-    // Flush Handling State Machine
-    // ---------------------------------------------------------
-    logic flush_detected;
-    logic flushing_core;  // Which core initiated the flush (0 or 1)
-
-    always_comb begin
-      flush_detected = flush_i[0] | flush_i[1];
-      flushing_core  = flush_i[1];  // 0 if Core 0 flushes, 1 if Core 1 flushes
+      internal_fpu_valid_i[0] = fpu_in_valid;
     end
 
     // ---------------------------------------------------------
-    // FLUSH COLLISION AVOIDANCE MASKS
+    // Sequential logic
     // ---------------------------------------------------------
-    logic masked_valid_in_0;
-    logic masked_valid_in_1;
-    logic masked_replay_valid;
+    assign served_core = sel_buf ? buf_core : sel_core;
 
-    always_comb begin
-      // PREVENT INTRA-CORE COLLISION: Do not accept a new instruction if that core is flushing
-      masked_valid_in_0   = valid_inputs[0] & ~flush_i[0];
-      masked_valid_in_1   = valid_inputs[1] & ~flush_i[1];
-
-      // A global flush kills the shared FPU pipeline. Do not issue to it this cycle.
-      masked_replay_valid = replay_valid & ~flush_detected;
-
-    end
-
-
-    // ---------------------------------------------------------
-    // Sequential Logic: Buffer Updates, Issue, Replay, Flush
-    // ---------------------------------------------------------
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (~rst_ni) begin
-        payload_buffer <= '0;
-        rr_pointer     <= '0;
+        buf_valid_q   <= 1'b0;
+        buf_payload_q <= '0;
+        rr_q          <= 1'b0;
       end else begin
-
-        // ==================================================================
-        // FLUSH HANDLING: Independent Core Filtering (No Victimization)
-        // ==================================================================
-        if (flush_detected) begin
-          // If Core 0 flushes, delete ALL of Core 0's pending transactions.
-          // Core 1 is completely untouched.
-          if (flush_i[0]) begin
-            for (int i = 0; i < ENTRIES_PER_CORE; i++) begin
-              if (payload_buffer[i].state != COMPLETED) begin
-                payload_buffer[i].state <= INVALID;
-              end
-            end
-          end
-
-          // If Core 1 flushes, delete ALL of Core 1's pending transactions.
-          // Core 0 is completely untouched.
-          if (flush_i[1]) begin
-            for (int i = CORE_1_BASE_INDEX; i < BUFFER_SIZE; i++) begin
-              if (payload_buffer[i].state != COMPLETED) begin
-                payload_buffer[i].state <= INVALID;
-              end
-            end
-          end
-        end
-
-        // ==================================================================
-        // COMPLETION HANDLING: Mark buffer entry as COMPLETED
-        // ==================================================================
-        if (fpu_valid_mod && payload_buffer[fpu_trans_id_mod].state == ISSUED) begin
-          payload_buffer[fpu_trans_id_mod].state <= COMPLETED;
-        end
-
-        // ==================================================================
-        // ISSUE HANDLING: Write new transaction to buffer when handshake completes
-        // ==================================================================
-        // Write to buffer only when valid handshake occurs (cores can always write to their buffer entries)
-        if (masked_valid_in_0) begin
-          // Core 0 issued a transaction - store with Core ID bit
-          payload_buffer[ID_MASK_CORE_0|fu_data_i[0].trans_id].fpu_valid_i <= fpu_valid_i[0];
-          payload_buffer[ID_MASK_CORE_0|fu_data_i[0].trans_id].fpu_fmt_i <= fpu_fmt_i[0];
-          payload_buffer[ID_MASK_CORE_0|fu_data_i[0].trans_id].fpu_rm_i <= fpu_rm_i[0];
-          payload_buffer[ID_MASK_CORE_0|fu_data_i[0].trans_id].fpu_frm_i <= fpu_frm_i[0];
-          payload_buffer[ID_MASK_CORE_0|fu_data_i[0].trans_id].fpu_prec_i <= fpu_prec_i[0];
-          payload_buffer[ID_MASK_CORE_0|fu_data_i[0].trans_id].fpu_data_mod.fu <= fu_data_i[0].fu;
-          payload_buffer[ID_MASK_CORE_0 | fu_data_i[0].trans_id].fpu_data_mod.operation <= fu_data_i[0].operation;
-          payload_buffer[ID_MASK_CORE_0 | fu_data_i[0].trans_id].fpu_data_mod.operand_a <= fu_data_i[0].operand_a;
-          payload_buffer[ID_MASK_CORE_0 | fu_data_i[0].trans_id].fpu_data_mod.operand_b <= fu_data_i[0].operand_b;
-          payload_buffer[ID_MASK_CORE_0|fu_data_i[0].trans_id].fpu_data_mod.imm <= fu_data_i[0].imm;
-          payload_buffer[ID_MASK_CORE_0 | fu_data_i[0].trans_id].fpu_data_mod.trans_id  <= ID_MASK_CORE_0 | fu_data_i[0].trans_id;
-          payload_buffer[ID_MASK_CORE_0|fu_data_i[0].trans_id].state <= VALID;
-        end
-
-        if (masked_valid_in_1) begin
-          // Core 1 issued a transaction - store with Core ID bit
-          payload_buffer[ID_MASK_CORE_1|fu_data_i[1].trans_id].fpu_valid_i <= fpu_valid_i[1];
-          payload_buffer[ID_MASK_CORE_1|fu_data_i[1].trans_id].fpu_fmt_i <= fpu_fmt_i[1];
-          payload_buffer[ID_MASK_CORE_1|fu_data_i[1].trans_id].fpu_rm_i <= fpu_rm_i[1];
-          payload_buffer[ID_MASK_CORE_1|fu_data_i[1].trans_id].fpu_frm_i <= fpu_frm_i[1];
-          payload_buffer[ID_MASK_CORE_1|fu_data_i[1].trans_id].fpu_prec_i <= fpu_prec_i[1];
-          payload_buffer[ID_MASK_CORE_1|fu_data_i[1].trans_id].fpu_data_mod.fu <= fu_data_i[1].fu;
-          payload_buffer[ID_MASK_CORE_1 | fu_data_i[1].trans_id].fpu_data_mod.operation <= fu_data_i[1].operation;
-          payload_buffer[ID_MASK_CORE_1 | fu_data_i[1].trans_id].fpu_data_mod.operand_a <= fu_data_i[1].operand_a;
-          payload_buffer[ID_MASK_CORE_1 | fu_data_i[1].trans_id].fpu_data_mod.operand_b <= fu_data_i[1].operand_b;
-          payload_buffer[ID_MASK_CORE_1|fu_data_i[1].trans_id].fpu_data_mod.imm <= fu_data_i[1].imm;
-          payload_buffer[ID_MASK_CORE_1 | fu_data_i[1].trans_id].fpu_data_mod.trans_id  <= ID_MASK_CORE_1 | fu_data_i[1].trans_id;
-          payload_buffer[ID_MASK_CORE_1|fu_data_i[1].trans_id].state <= VALID;
-        end
-
-        // ==================================================================
-        // ARBITRATION: Grant transaction to FPU (VALID -> ISSUED)
-        // ==================================================================
-        // When arbiter grants a transaction and FPU accepts it
-        if (masked_replay_valid && internal_fpu_ready_o) begin
-          payload_buffer[replay_index].state <= ISSUED;
-          rr_pointer <= (replay_index + 1'b1) % BUFFER_SIZE;
-        end
-
+        buf_valid_q   <= buf_valid_d;
+        buf_payload_q <= buf_payload_d;
+        // The core which was served last is the last one to be served again. The pointer
+        // moves only when the two cores did collide and the transaction which went straight
+        // to the FPU was the one taken: draining the buffer is not a collision, and the
+        // transaction it holds is always the loser of the collision which parked it, so
+        // rotating then would put the pointer back where it stood and the same core would
+        // lose every collision from then on.
+        if (fpu_in_valid & sel_new & req[0] & req[1]) rr_q <= ~served_core;
       end
     end
 
     // ---------------------------------------------------------
     // Shared FPU Instantiation
     // ---------------------------------------------------------
-    logic                           fpu_valid_mod;
-    logic [CVA6Cfg.TRANS_ID_BITS:0] fpu_trans_id_mod;
-    logic [       CVA6Cfg.XLEN-1:0] fpu_result_mod;
-    logic [CVA6Cfg.TRANS_ID_BITS:0] fpu_early_trans_id_mod;
-
     if (CVA6Cfg.FpPresent) begin : fpu_active_block
       fpu_multicore_wrap #(
           .CVA6Cfg     (CVA6Cfg),
           .exception_t (exception_t),
-          .fu_data_sf_t(fu_data_sf_t)
+          .fu_data_sf_t(fu_data_sf_t),
+          .NrHarts     (NrHarts)
       ) fpu_i (
           .clk_i,
           .rst_ni,
-          .flush_i(internal_flush_i),
+          .flush_i(flush_i),
           .fpu_valid_i(|internal_fpu_valid_i),
           .fpu_ready_o(internal_fpu_ready_o),
+          .fpu_ready_next_o(internal_fpu_ready_next_o),
           .fu_data_i(fpu_data_mod),
           .fpu_fmt_i(internal_fpu_fmt_i),
           .fpu_rm_i(internal_fpu_rm_i),
@@ -371,6 +354,7 @@ module shared_fpu
       assign fpu_valid_mod              = '0;
       assign fpu_trans_id_mod           = '0;
       assign internal_fpu_ready_o       = '0;
+      assign internal_fpu_ready_next_o  = '0;
       assign internal_fpu_exception_o   = '0;
       assign internal_fpu_early_valid_o = '0;
       assign fpu_early_trans_id_mod     = '0;
@@ -387,18 +371,19 @@ module shared_fpu
     // ---------------------------------------------------------
     // Output Routing Logic
     // ---------------------------------------------------------
+    // The FPU knows which hart a transaction belongs to and drops it itself when that hart
+    // flushes, so a transaction which was killed never comes out of it. What the flush finds
+    // already on its way out is still presented for the cycle the flush arrives in, and is
+    // dropped here: the core which flushes has discarded the instruction behind it.
     logic current_trans_core;
     logic early_trans_core;
     assign current_trans_core = fpu_trans_id_mod[CVA6Cfg.TRANS_ID_BITS];
     assign early_trans_core   = fpu_early_trans_id_mod[CVA6Cfg.TRANS_ID_BITS];
 
-    // Results of transactions killed by a flush are zombies: their buffer entry is no
-    // longer ISSUED, so they are neither announced nor written back to the core.
     logic fpu_out_live;
     logic fpu_early_live;
-    assign fpu_out_live = internal_fpu_valid_o & (payload_buffer[fpu_trans_id_mod].state == ISSUED);
-    assign fpu_early_live = internal_fpu_early_valid_o &
-                            (payload_buffer[fpu_early_trans_id_mod].state == ISSUED);
+    assign fpu_out_live   = internal_fpu_valid_o & ~flush_i[current_trans_core];
+    assign fpu_early_live = internal_fpu_early_valid_o & ~flush_i[early_trans_core];
 
     always_comb begin
       // 1. Default assignments to prevent latches
@@ -408,27 +393,23 @@ module shared_fpu
       result_o          = '0;
       fpu_exception_o   = '0;
 
-      // 2. Ready is combinational through to both cores (cores can always write to buffer)
-      fpu_ready_o[0]    = internal_fpu_ready_o;
-      fpu_ready_o[1]    = internal_fpu_ready_o;
-
-      // 3. Cycle T-1 Routing: Early Valid
+      // 2. Cycle T-1 Routing: Early Valid
       // Triggered by the internal FPU's early valid: it tells the core which write-back
       // port will be taken by the result arriving in the next cycle.
       if (fpu_early_live) begin
-        if (~early_trans_core) fpu_early_valid_o[0] = 1'b1;
-        else fpu_early_valid_o[1] = 1'b1;
+        fpu_early_valid_o[early_trans_core] = 1'b1;
       end
-      // 4. Cycle T Routing: Payload and Valid
+
+      // 3. Cycle T Routing: Payload and Valid
       // Taken straight out of the FPU, one cycle after the early valid above
       if (fpu_out_live) begin
         if (~current_trans_core) begin
-          fpu_valid_o[0]     = 1'b1 & ~flush_i[0];
+          fpu_valid_o[0]     = 1'b1;
           fpu_trans_id_o[0]  = fpu_trans_id_mod[CVA6Cfg.TRANS_ID_BITS-1:0];
           result_o[0]        = internal_result_o;
           fpu_exception_o[0] = internal_fpu_exception_o;
         end else begin
-          fpu_valid_o[1]     = 1'b1 & ~flush_i[1];
+          fpu_valid_o[1]     = 1'b1;
           fpu_trans_id_o[1]  = fpu_trans_id_mod[CVA6Cfg.TRANS_ID_BITS-1:0];
           result_o[1]        = internal_result_o;
           fpu_exception_o[1] = internal_fpu_exception_o;

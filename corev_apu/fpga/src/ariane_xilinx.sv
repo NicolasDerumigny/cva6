@@ -1078,23 +1078,23 @@ ariane_peripherals #(
     .AxiIdWidth   ( AxiIdWidthSlaves ),
     .AxiUserWidth ( AxiUserWidth     ),
     .InclUART     ( 1'b1             ),
-    .InclGPIO     ( 1'b1             ),
     `ifdef KINTEX7
     .InclSPI      ( 1'b1         ),
-    .InclEthernet ( 1'b1         )
+    .InclEthernet ( 1'b1         ),
     `elsif KC705
     .InclSPI      ( 1'b1         ),
-    .InclEthernet ( 1'b0         ) // Ethernet requires RAMB16 fpga/src/ariane-ethernet/dualmem_widen8.sv to be defined
+    .InclEthernet ( 1'b0         ), // Ethernet requires RAMB16 fpga/src/ariane-ethernet/dualmem_widen8.sv to be defined
     `elsif VC707
     .InclSPI      ( 1'b1         ),
-    .InclEthernet ( 1'b0         )
+    .InclEthernet ( 1'b0         ),
     `elsif VCU118
     .InclSPI      ( 1'b0         ),
-    .InclEthernet ( 1'b0         )
+    .InclEthernet ( 1'b0         ),
     `elsif NEXYS_VIDEO
     .InclSPI      ( 1'b1         ),
-    .InclEthernet ( 1'b0         )
+    .InclEthernet ( 1'b0         ),
     `endif
+    .InclGPIO     ( 1'b1             )
 ) i_ariane_peripherals (
     .clk_i        ( clk                          ),
     .clk_200MHz_i ( clk_200MHz_ref               ),

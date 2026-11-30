@@ -31,6 +31,9 @@ corev_apu/fpga/reports/
 corev_apu/fpga/ariane.xpr
 corev_apu/fpga/ariane.cache/
 corev_apu/fpga/ariane.hw/
+corev_apu/fpga/ariane.gen/
+corev_apu/fpga/ariane.runs/
+corev_apu/fpga/ariane.srcs/
 corev_apu/fpga/.Xil/
 corev_apu/fpga/mode*
 stdout/
@@ -52,3 +55,7 @@ Bender.lock
 hwconfig_gen_*
 verdiRestore.tcl
 .venv/
+/verif/sim/encaps.traces
+/verif/sim/iti.traces
+/verif/sim/verilator.fst.hier
+*.ip_user_files

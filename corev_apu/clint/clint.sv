@@ -91,28 +91,34 @@ module clint #(
         mtimecmp_n = mtimecmp_q;
         msip_n     = msip_q;
         // RTC says we should increase the timer
-        if (increase_timer)
-            mtime_n = mtime_q + 1;
+    if (increase_timer) mtime_n = mtime_q + 1;
 
         // written from APB bus - gets priority
         if (en && we) begin
-            case (register_address) inside
-                [MSIP_BASE:MSIP_BASE+4*NR_CORES]: begin
+      unique case (register_address) inside
+        // MSIP: 32-bit register per hart at a 4-byte stride, only bit 0 is
+        // implemented. Bit 0 of MSIP[hart] sits at byte address 4*hart, i.e.
+        // in the lower half of the 64-bit bus word for even harts and in the
+        // upper half for odd harts. address[2] (hart parity) selects both the
+        // hart and the half; only latch the bit when that byte is strobed.
+        [MSIP_BASE : MSIP_BASE + 4 * NR_CORES - 1]: begin
+          if (be[4*address[2]])
                     msip_n[$unsigned(address[AddrSelWidth-1+2:2])] = wdata[32*address[2]];
                 end
 
+        // MTIMECMP: 64-bit register per hart at an 8-byte stride. The byte
+        // enables are honoured so that any access size (byte, halfword, word
+        // or quadword, for any XLEN) only updates the strobed bytes.
                 [MTIMECMP_BASE:MTIMECMP_BASE+8*NR_CORES-1]: begin
-                    for (int i = 0; i < $bits(be); i++) begin
-                        if (be[i])
-                            mtimecmp_n[$unsigned(address[AddrSelWidth-1+3:3])][8*i +: 8] =
-                                wdata[8*i +: 8];
+          for (int b = 0; b < 8; b++) begin
+            if (be[b]) mtimecmp_n[$unsigned(address[AddrSelWidth-1+3:3])][8*b+:8] = wdata[8*b+:8];
                     end
                 end
 
+        // MTIME: single 64-bit register shared by all harts at 0xBFF8.
                 [MTIME_BASE:MTIME_BASE+7]: begin
-                    for (int i = 0; i < $bits(be); i++) begin
-                        if (be[i])
-                            mtime_n[8*i +: 8] = wdata[8*i +: 8];
+          for (int b = 0; b < 8; b++) begin
+            if (be[b]) mtime_n[8*b+:8] = wdata[8*b+:8];
                     end
                 end
                 default:;
@@ -126,39 +132,26 @@ module clint #(
 
         if (en && !we) begin
             case (register_address) inside
-                [MSIP_BASE:MSIP_BASE+4*NR_CORES]: begin
-                    if (CVA6Cfg.IS_XLEN32)
-                        rdata[31:0] =  msip_q[$unsigned(address[AddrSelWidth-1+2:2])];
-                    else
-                        rdata = msip_q[$unsigned(address[AddrSelWidth-1+2:2])];
+        // MSIP: bit 0 of MSIP[hart] must be returned in the half of the
+        // 64-bit bus word that contains byte address 4*hart; address[2]
+        // selects that half. (Previously the value was always returned in
+        // the lower half, so any odd hart read back 0.)
+        [MSIP_BASE : MSIP_BASE + 4 * NR_CORES - 1]: begin
+          if (address[2]) rdata[32] = msip_q[$unsigned(address[AddrSelWidth-1+2:2])];
+          else rdata[0] = msip_q[$unsigned(address[AddrSelWidth-1+2:2])];
                 end
 
+        // MTIMECMP: return the full 64-bit register; the master extracts
+        // the addressed bytes from it.
                 [MTIMECMP_BASE:MTIMECMP_BASE+8*NR_CORES-1]: begin
-                    if (CVA6Cfg.IS_XLEN32) begin
-                        if (address[2:0] == 3'h0)
-                            rdata[31:0] = mtimecmp_q[$unsigned(address[AddrSelWidth-1+3:3])][31:0];
-                        else begin
-                            if (address[2:0] == 3'h4)
-                                rdata[63:32] = mtimecmp_q[$unsigned(address[AddrSelWidth-1+3:3])][63:32];
-                        end
-
-                    end else begin
                         rdata = mtimecmp_q[$unsigned(address[AddrSelWidth-1+3:3])];
                     end
-                end
 
+        // MTIME: return the full 64-bit register; the master extracts the
+        // addressed bytes from it.
                 [MTIME_BASE:MTIME_BASE+7]: begin
-                    if (CVA6Cfg.IS_XLEN32) begin
-                        if (address[2:0] == 3'h0)
-                            rdata[31:0] = mtime_q[31:0];
-                        else begin
-                            if (address[2:0] == 3'h4)
-                                rdata[63:32] = mtime_q[63:32];
-                        end
-                    end else begin
                         rdata = mtime_q;
                     end
-                end
                 default:;
             endcase
         end
@@ -219,7 +212,8 @@ module clint #(
     `ifndef VERILATOR
     // Static assertion check for appropriate bus width
         initial begin
-            assert (AXI_DATA_WIDTH == 64) else $fatal(1, "Timer needs to interface with a 64 bit bus, everything else is not supported");
+    assert (AXI_DATA_WIDTH == 64)
+    else $fatal(1, "Timer needs to interface with a 64 bit bus, everything else is not supported");
         end
     `endif
     //pragma translate_on

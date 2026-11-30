@@ -25,6 +25,7 @@ CLOCK_FREQUENCY ?= 75000000 #75MHz
 HALF_CLOCK_FREQUENCY ?= 37500000 #37.5MHz
 UART_BITRATE ?= 115200
 HAS_ETHERNET ?= 0
+_RISCV_EXT ?= zicbom
 else ifeq ($(BOARD), pynq_z2)
 DRAM_SIZE_64 ?= 0x10000000 #256MB
 DRAM_SIZE_64_UP ?= 0x0
@@ -116,6 +117,12 @@ $(MAIN): $(DTB) $(OBJS_C) $(OBJS_S) linker.lds
 	@echo "CC    <= $<"
 	@$(CC) $(CFLAGS) $(CCASFLAGS) $(INCLUDES) -c $<  -o $@
 
+# The ISA string of the device tree is the base of the template with the
+# extensions of _RISCV_EXT appended to it, if the board asks for any.  The
+# underscore which separates them belongs to the placeholder rather than to the
+# value, so that the substitution of an empty _RISCV_EXT removes it as well: a
+# board which advertises nothing is left with `rv64imafdch`, not with the
+# dangling `rv64imafdch_` an empty replacement would otherwise write.
 %.dts: %.dts.in
 	$(SED) -e "s/DRAM_SIZE_64_UP/$(DRAM_SIZE_64_UP)/g" \
 	       -e "s/DRAM_SIZE_64/$(DRAM_SIZE_64)/g" \
@@ -123,6 +130,7 @@ $(MAIN): $(DTB) $(OBJS_C) $(OBJS_S) linker.lds
 	       -e "s/HALF_CLOCK_FREQUENCY/$(HALF_CLOCK_FREQUENCY)/g" \
 	       -e "s/CLOCK_FREQUENCY/$(CLOCK_FREQUENCY)/g" \
 	       -e "s/UART_BITRATE/$(UART_BITRATE)/g" \
+	       -e "s/_RISCV_EXT/$(if $(_RISCV_EXT),_$(_RISCV_EXT))/g" \
 	       $(SED_DELETE_OPT) $< > $@
 	cat $@
 

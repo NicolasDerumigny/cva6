@@ -10,14 +10,15 @@
 # Please refer to flows/README.md to add target
 
 """
-Regressions of the Verilator TestHarness which need a SoC of their own.
+Regressions of the Verilator TestHarness which need more than one elaboration.
 
-`testharness-run-testlist` is the entry point when the SoC of the target is the
-one to run on: it takes a testlist and runs every test of it on the design that
-is there. The regressions below need something a single recipe call cannot say:
-the multicore list runs on a SoC with two harts. They are declared here as data
--- a target, and the elaborations each list of it is run on -- and executed in
-order:
+`testharness-run-testlist` is the entry point when one elaboration is enough:
+it takes a testlist and runs every test of it on the SoC that is there. The
+regressions below need something a single recipe call cannot say: the
+multicore list runs on a SoC with two harts, and the part of it which
+stresses the load unit runs on a *second* elaboration, one whose memory
+answers late. They are declared here as data -- a target, and the
+elaborations each list of it is run on -- and executed in order:
 
     ./cook.py testharness-regression -c <toolchain>
 
@@ -69,6 +70,13 @@ app = typer.Typer()
 # THE REGRESSIONS
 # ==========================================================
 
+# Cycles the memory of the harness waits before answering, on both ways, on
+# the elaboration the load-unit benches run on. They leave requests of one
+# hart outstanding while the others have their line invalidated under them,
+# which only shows when the memory is slow; the benches were written against
+# this number, and their cycle budgets in the testlist are its consequence.
+LATE_MEMORY_DELAY = 15
+
 # `-DNUM_HARTS=<n>` of the gcc options of a testlist: the tests lay their
 # data out per hart, so the elaboration has to have exactly that many.
 NUM_HARTS = re.compile(r"-DNUM_HARTS=(\d+)")
@@ -106,6 +114,16 @@ REGRESSIONS = {
                 nr_cores=2,
                 mem_delay=0,
                 why="a memory which answers at once",
+            ),
+            Stage(
+                ("verif/tests/testlist_multicore_lsu.yaml",),
+                nr_cores=2,
+                mem_delay=LATE_MEMORY_DELAY,
+                why="a memory which answers late, which is what these two"
+                " benches test; they exercise the kill path of the load"
+                " unit, the one AI Notes/load-unit-fix.md describes. The"
+                " patch that note writes is not applied, so the two are"
+                " coverage here rather than a check of it",
             ),
         ),
     ),

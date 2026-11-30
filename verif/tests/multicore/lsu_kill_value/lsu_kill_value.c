@@ -40,14 +40,22 @@
  *   - each phase is delimited by a barrier, so the two harts' lines for a phase are adjacent in
  *     the trace (the reference uses [01] for their order).
  *
- * Target geometry (cv64a6_imafdc_sv39, HPDCache write-through, 2 harts):
- *   NrLoadBufEntries = 2, DcacheIdWidth = 1 (tid is a slot index), rtabEntries = 4 shared by
- *   nRequesters = 8, DcacheLineWidth = 128 (clWords = 2), MmuPresent = 1, SuperscalarEn = 0,
- *   NonIdemPotenceEn = 0, Sdtrig = 0, LDBUF_FALLTHROUGH = 0.
+ * Target geometry (fpga_linux_zcu104 with two harts, the board preset the
+ * multicore regression of flows/macros/testharness_regression.py runs them on, HPDCache write-through):
+ *   NrLoadBufEntries = 8, DcacheIdWidth = 3 (tid is a slot index), rtabEntries = 4 shared by
+ *   nRequesters = 8 (2 harts x 4 cache ports), wbufDirEntries = WtDcacheWbufDepth = 8,
+ *   DcacheLineWidth = 512 (clWords = 8, so a line is 64 B), DcacheSetAssoc = 8 over 32 KiB,
+ *   MmuPresent = 1, SuperscalarEn = 0, NonIdemPotenceEn = 0, Sdtrig = 0, LDBUF_FALLTHROUGH = 0.
  *
- * The real request latency is set on the harness with -GFixedDelayOutput=N.  A memory response
- * delayed by N cycles keeps the killed request outstanding long enough for its slot to be reused,
- * which is what opens the window.  The reference stays valid for any N.
+ * The load-buffer depth is the knob the phases are sized on (LBUF below, 8 here): as
+ * many requests as the buffer holds must be outstanding when the kill arrives, or the
+ * test measures the empty-buffer behaviour instead.  The other presets of the fork are
+ * narrower or wider, so LBUF is what to move with -DLBUF= when the design changes.
+
+ * The real request latency is set on the harness with --mem-output-delay=N, the flow of
+ * verif/regress/ delaying both ways.  A memory response delayed by N cycles keeps the
+ * killed request outstanding long enough for its slot to be reused, which is what
+ * opens the window.  The reference stays valid for any N.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -73,9 +81,19 @@
  * asserts kill_req.  With SUM = 1 the same page is read normally, which populates the DTLB. */
 #define SSTATUS_SUM (1ULL << 18)
 
-/* One 128 B cache line = 16 x 64-bit words (clWords = 2, wordWidth = 64). */
-#define LINE_WORDS 16
-#define NLINES     48
+/* One 64 B cache line = 8 x 64-bit words (clWords = 8, wordWidth = 64), so a row of the
+ * arrays below is exactly one line and cbo.inval on any of its words invalidates all of
+ * them.  NLINES keeps the footprint at 6 KiB per hart, as when the line was 128 bits. */
+#ifndef LINE_WORDS
+#define LINE_WORDS 8
+#endif
+#ifndef NLINES
+#define NLINES 96
+#endif
+/* The load-buffer depth of the design under test: 8 on fpga_linux_zcu104. */
+#ifndef LBUF
+#define LBUF 8
+#endif
 
 #define SENTINEL 0xdeadbeef00000000ULL
 
@@ -91,12 +109,12 @@
 #define UC_ITERS    64  /* uncached (CLINT) accesses by the hart that blocks the cache */
 #endif
 #ifndef OUTSTANDING
-#define OUTSTANDING 2   /* requests kept outstanding; must stay <= NrLoadBufEntries */
+#define OUTSTANDING LBUF /* requests kept outstanding: as many as the buffer holds */
 #endif
 
 /* Private buffers: each hart only touches its own, so the expected value of every load is known
  * independently of the other hart. */
-static volatile uint64_t cold[NUM_HARTS][NLINES][LINE_WORDS] __attribute__((aligned(128)));
+static volatile uint64_t cold[NUM_HARTS][NLINES][LINE_WORDS] __attribute__((aligned(64)));
 
 static volatile uint64_t traps[NUM_HARTS];
 static volatile uint64_t faults[NUM_HARTS];
@@ -282,27 +300,35 @@ static int real_main(void) {
          bad[hart] ? "FAILED" : "OK", bad[hart]);
 
   /* --- Phase 2: killed request whose response arrives after the slot is reused. ---
-   * OUTSTANDING cold-line loads are outstanding when the interrupt is taken at commit.  With the
-   * latency knob the killed request stays in the cache pipeline long enough for its slot to be
-   * taken by another load; the response of the killed request must not be attributed to it. */
+   * OUTSTANDING cold-line loads, one per line, are outstanding when the interrupt is taken at
+   * commit -- as many as the load buffer holds, so every slot of it is occupied by a killed
+   * transaction.  With the latency knob the killed requests stay in the cache pipeline long
+   * enough for their slots to be taken by another load; the response of a killed request must not
+   * be attributed to it. */
   for (int round = 0; round < 2; round++) {
     barrier(NUM_HARTS);
     if (hart == round) {
       hammer(hart, UC_ITERS);
     } else {
       for (int i = 0; i < KILL_ITERS; i++) {
-        int a = (i * 5) % NLINES;
-        int b = (i * 5 + 1) % NLINES;
-        for (int k = 0; k < OUTSTANDING; k++) invalidate_cacheline(&cold[hart][a][k]);
-        invalidate_cacheline(&cold[hart][b][0]);
+        uint64_t got[OUTSTANDING];
+        for (int k = 0; k < OUTSTANDING; k++)
+          invalidate_cacheline(&cold[hart][(i * OUTSTANDING + k) % NLINES][0]);
 
         *(volatile uint32_t *)CLINT_MSIP(hart) = 1; /* interrupt becomes pending */
         unsigned long acc = i;                      /* ALU op: at commit -> flush */
         acc += 1;
 
-        /* the killed loads must not write back */
-        check(hart, load_checked(&cold[hart][a][0]), pat(hart, a, 0));
-        check(hart, load_checked(&cold[hart][b][0]), pat(hart, b, 0));
+        /* OUTSTANDING misses, one per line, are in the buffer when the flush lands, so every
+         * slot of it holds a killed transaction; none of their responses may be written back. */
+        for (int k = 0; k < OUTSTANDING; k++) {
+          int l = (i * OUTSTANDING + k) % NLINES;
+          got[k] = load_checked(&cold[hart][l][0]);
+        }
+        for (int k = 0; k < OUTSTANDING; k++) {
+          int l = (i * OUTSTANDING + k) % NLINES;
+          check(hart, got[k], pat(hart, l, 0));
+        }
         if (acc != (unsigned long)i + 1) bad[hart]++;
       }
     }
@@ -343,8 +369,9 @@ static int real_main(void) {
   printf("%d: Phase 3 (store then load another word, kill between) %s (bad=%lu)\n", hart,
          bad[hart] ? "FAILED" : "OK", bad[hart]);
 
-  /* --- Phase 4: kill storm, two slots, value checks on both. ---
-   * Repeated flushes with the buffer full so both flag writers are exercised on every slot.  A
+  /* --- Phase 4: kill storm, one flush per load-buffer slot, value checks on all. ---
+   * Repeated flushes with the buffer full so every slot is killed while another one is being
+   * allocated, and both flag writers are exercised on each of them.  A
    * flag left on a slot that is freed in the same cycle must not survive into the next occupant
    * of that slot, and a response must never be attributed to a slot that is not outstanding. */
   for (int round = 0; round < 2; round++) {
@@ -353,18 +380,22 @@ static int real_main(void) {
       hammer(hart, UC_ITERS);
     } else {
       for (int i = 0; i < KILL_ITERS; i++) {
-        int l = (i * 11 + 3) % NLINES;
-        invalidate_cacheline(&cold[hart][l][0]);
-        invalidate_cacheline(&cold[hart][l][1]);
+       int l = (i * 11 + 3) % NLINES;
+       for (int k = 0; k < OUTSTANDING; k++)
+         invalidate_cacheline(&cold[hart][(l + k) % NLINES][0]);
 
-        *(volatile uint32_t *)CLINT_MSIP(hart) = 1;
-        check(hart, load_checked(&cold[hart][l][0]), shadow[hart][l][0]);
-        *(volatile uint32_t *)CLINT_MSIP(hart) = 1;
-        check(hart, load_checked(&cold[hart][l][1]), shadow[hart][l][1]);
+       /* One flush per slot: the request of each is presented, then killed. */
+       for (int k = 0; k < OUTSTANDING; k++) {
+         *(volatile uint32_t *)CLINT_MSIP(hart) = 1;
+         check(hart, load_checked(&cold[hart][(l + k) % NLINES][0]),
+               shadow[hart][(l + k) % NLINES][0]);
+       }
 
-        /* the slot that was killed must now be reused by a load that is not discarded */
-        check(hart, load_checked(&cold[hart][l][2]), shadow[hart][l][2]);
-      }
+       /* the slots that were killed must now be reused by loads that are not discarded */
+       for (int k = 0; k < OUTSTANDING; k++)
+         check(hart, load_checked(&cold[hart][(l + k) % NLINES][1]),
+               shadow[hart][(l + k) % NLINES][1]);
+     }
     }
     barrier(NUM_HARTS);
   }

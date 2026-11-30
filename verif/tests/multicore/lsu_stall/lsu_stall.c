@@ -10,12 +10,21 @@
 /*
  * Load-unit stall / load-buffer directed test for the dual-core CVA6 SoC.
  *
- * Target geometry (cv64a6_imafdc_sv39, HPDCache write-through, 2 harts):
- *   NrLoadBufEntries = 2, DcacheIdWidth = 1 (tid is a 1-bit slot index),
- *   wbufWords = 1, rtabEntries = 4 shared by nRequesters = 8,
- *   DcacheLineWidth = 128 (clWords = 2), DcacheSetAssoc = 8,
+ * Target geometry (fpga_linux_zcu104 with two harts, the board preset the
+ * multicore regression of flows/macros/testharness_regression.py runs them on, HPDCache write-through):
+ *   NrLoadBufEntries = 8, DcacheIdWidth = 3 (tid is a 3-bit slot index),
+ *   wbufWords = 1, wbufDirEntries = WtDcacheWbufDepth = 8,
+ *   rtabEntries = 4 shared by nRequesters = 8 (2 harts x 4 cache ports),
+ *   DcacheLineWidth = 512 (clWords = 8, so a line is 64 B), DcacheSetAssoc = 8
+ *   over 32 KiB, i.e. 64 sets,
  *   MmuPresent = 1, SuperscalarEn = 0, NonIdemPotenceEn = 0, Sdtrig = 0.
  *
+ * LBUF below is the load-buffer depth of the design under test; the pressure
+ * groups present 2*LBUF+1 loads at a time, so the buffer is full and at least
+ * one request is refused on any preset.  Move it with -DLBUF= when the design
+ * changes: on a preset whose buffer is deeper, sizing the groups on the old
+ * depth measures a half-full buffer instead.
+
  * LSU states exercised:
  *   IDLE, WAIT_GNT, SEND_TAG, WAIT_PAGE_OFFSET, ABORT_TRANSACTION,
  *   WAIT_TRANSLATION, WAIT_FLUSH, WAIT_GNT_FLUSH.
@@ -65,17 +74,19 @@
  *   3 cycles, so a uc_busy window is 3 cycles long and the LSU is never held more
  *   than one cycle (the WAIT_GNT transitions are arbitration losses, not stalls).
  *   The latency is therefore set on the harness, through the AXI delayer that is
- *   already in the testbench:
- *     make verilate target=cv64a6_imafdc_sv39 CVA6_NR_HARTS=2 \
- *       verilator="verilator --no-timing -GNR_CORES=2 -GFixedDelayOutput=12"
- *   Delaying the read-response channel by N cycles keeps uc_busy = 1 for N cycles,
- *   so every request presented during a window is held in WAIT_GNT, and the long
- *   memory latency also makes rtab_full reachable (4 shared entries with 2 harts
- *   keeping cold lines outstanding).  Measured on this test: mean WAIT_GNT dwell
- *   0 cycles at the default, mean 13 / max 358 at FixedDelayOutput = 12.
+ *   already in the testbench, which the flow reaches with:
+ *     ./cook.py verilator-testharness-comp -t fpga_linux_zcu104 --nr-cores 2 \
+ *       --mem-input-delay 15 --mem-output-delay 15
+ *   Delaying the requests and the responses by N cycles keeps uc_busy = 1 for
+ *   2N + 3 cycles, so every request presented during a window is held in
+ *   WAIT_GNT, and the long memory latency also makes rtab_full reachable (4
+ *   shared entries with 2 harts keeping cold lines outstanding).
  *   stream_delay uses a 4-bit counter, so the usable range is 0..15.
  *   The reference stays valid for any latency: the ISS does not model it, so only
- *   the timing changes, not the architectural result.
+ *   the timing changes, not the architectural result.  The cycles a run is given,
+ *   on the other hand, have to follow the latency: at 15 cycles each way the
+ *   harts need a good deal more than the two million the harness allows by
+ *   default, which is what the sim_cycles of the testlist gives them.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -93,9 +104,17 @@
 /* M-mode software interrupt (mideleg is 0, so it is taken in M-mode). */
 #define MCAUSE_M_SOFT 0x8000000000000003ULL
 
-/* One 128 B cache line = 16 x 64-bit words (clWords = 2, wordWidth = 64). */
-#define LINE_WORDS 16
-#define NLINES     48
+/* One 64 B cache line = 8 x 64-bit words (clWords = 8, wordWidth = 64), so a
+ * row of the arrays below is exactly one line: cbo.inval on any of its words
+ * invalidates all of them.  NLINES keeps the footprint at 6 KiB per hart, as
+ * when the line was 128 bits, and is comfortably above the 2*LBUF+1 lines a
+ * pressure group walks. */
+#ifndef LINE_WORDS
+#define LINE_WORDS 8
+#endif
+#ifndef NLINES
+#define NLINES 96
+#endif
 
 /* Pressure knobs.  They are overridable from the command line with -D, e.g.
  *   --gcc_opts="... -DLATENCY=24 -DOUTSTANDING=2 -DPRESSURE_ROUNDS=8"
@@ -118,7 +137,7 @@
 #endif
 
 /* Request latency.  The real latency is set on the harness with
- * -GFixedDelayOutput=N (see the header): each memory response then comes back N
+ * --mem-output-delay=N (see the header): each memory response then comes back N
  * cycles late, so one uncached access keeps core_req_ready_o low for N + 3 cycles.
  * LATENCY_ROUNDS is how many back-to-back uncached accesses the blocking hart
  * issues per window, so the window is LATENCY_ROUNDS * (N + 3) cycles long and the
@@ -133,11 +152,23 @@
  * so a value above the load-buffer depth measures ldbuf_full instead (the LSU
  * stays in IDLE and does not present at all). */
 #ifndef OUTSTANDING
-#define OUTSTANDING 2
+#define OUTSTANDING LBUF
 #endif
 /* Number of latency windows per round. */
 #ifndef PRESSURE_ROUNDS
 #define PRESSURE_ROUNDS 4
+#endif
+/* The load-buffer depth of the design under test: 8 on fpga_linux_zcu104, the
+ * preset the multicore regression runs these tests on.  Everything which has
+ * to fill the buffer is written in units of it. */
+#ifndef LBUF
+#define LBUF 8
+#endif
+/* Loads presented back to back by the pressure groups: one more than twice the
+ * buffer, so the buffer is full and at least one request is refused
+ * (ldbuf_full) on any preset. */
+#ifndef PRESSURE_LOADS
+#define PRESSURE_LOADS (2 * LBUF + 1)
 #endif
 
 #define UC_SENTINEL 0x5a5a000000000000ULL
@@ -145,7 +176,7 @@
 
 /* Private buffers: each hart only touches its own, so the expected value of
  * every load is known independently of the other hart. */
-static volatile uint64_t cold[NUM_HARTS][NLINES][LINE_WORDS] __attribute__((aligned(128)));
+static volatile uint64_t cold[NUM_HARTS][NLINES][LINE_WORDS] __attribute__((aligned(64)));
 /* Two pages 4 KiB apart: the store and the load share the same page offset. */
 static volatile uint64_t po_page[NUM_HARTS][1024] __attribute__((aligned(4096)));
 /* A page touched only in the TLB-miss phase, so its first access always misses. */
@@ -234,17 +265,17 @@ smode_entry:
   printf("%d: LSU stall test started (S-mode, paging)\n", hart);
 
   /* --- Phase 1: uc_busy window, WAIT_GNT, load buffer full. ---
-   * Three cold lines per group: the first two fill the 2-entry load buffer,
-   * the third cannot be accepted (ldbuf_full) and the first two are presented
-   * without a grant, so the LSU sits in WAIT_GNT. */
+   * PRESSURE_LOADS cold lines per group: the first LBUF fill the load buffer, the
+   * ones past it cannot be accepted (ldbuf_full) and the accepted ones are
+   * presented without a grant, so the LSU sits in WAIT_GNT. */
   for (int round = 0; round < 2; round++) {
     barrier(NUM_HARTS);
     if (hart == round) {
       hammer(hart, UC_ITERS);
     } else {
       for (int i = 0; i < LOAD_ITERS; i++) {
-        for (int k = 0; k < 3; k++) {
-          int l = (i * 3 + k) % NLINES;
+        for (int k = 0; k < PRESSURE_LOADS; k++) {
+          int l = (i * PRESSURE_LOADS + k) % NLINES;
           check(hart, cold[hart][l][0], pat(hart, l, 0));
         }
       }
@@ -303,14 +334,15 @@ smode_entry:
          bad[hart] ? "FAILED" : "OK");
 
   /* --- Phase 4: rtab_full. ---
-   * Both harts stream cold lines at the same time: 2 load-buffer entries each
-   * saturate the 4 shared replay-table entries, so any further request is held
-   * in WAIT_GNT.  The response of a request must still be delivered to the slot
-   * that is still allocated (tid is a recycled slot index). */
+   * Both harts stream cold lines at the same time: LBUF load-buffer entries
+   * each saturate the 4 shared replay-table entries several times over, so any
+   * further request is held in WAIT_GNT.  The response of a request must still
+   * be delivered to the slot that is still allocated (tid is a recycled slot
+   * index). */
   barrier(NUM_HARTS);
   for (int i = 0; i < LOAD_ITERS; i++) {
-    for (int k = 0; k < 3; k++) {
-      int l = (i * 3 + k) % NLINES;
+    for (int k = 0; k < PRESSURE_LOADS; k++) {
+      int l = (i * PRESSURE_LOADS + k) % NLINES;
       check(hart, cold[hart][l][0], pat(hart, l, 0));
     }
   }
@@ -378,9 +410,9 @@ smode_entry:
    * The blocking hart keeps the uncached path busy for LATENCY_ROUNDS accesses per
    * window, so every request the worker presents during a window is held in
    * WAIT_GNT for the whole window (LATENCY_ROUNDS * (FixedDelayOutput + 3) cycles).
-   * OUTSTANDING requests per window keep the load buffer exactly full: the LSU
-   * enters WAIT_GNT only for a request it has accepted, so OUTSTANDING must stay
-   * <= NrLoadBufEntries, otherwise the extra request is not presented at all and the
+   * OUTSTANDING requests per window keep the load buffer exactly full, which is
+   * why it defaults to LBUF: the LSU enters WAIT_GNT only for a request it has
+   * accepted, so a value above the load-buffer depth measures ldbuf_full instead.
    * phase measures ldbuf_full instead.  Both harts take about one memory round trip
    * per iteration, so they stay aligned without a per-window barrier: a barrier would
    * serialise the window and remove the pressure. */

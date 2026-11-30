@@ -45,6 +45,8 @@ set_property -dict {PACKAGE_PIN E4 IOSTANDARD LVCMOS33} [get_ports sys_rst]
 # Right/a adapter only
 
 # 125 MHz reference clock (from FMC)
+set_property -dict {PACKAGE_PIN E15 IOSTANDARD LVDS} [get_ports ref_clk_125_clk_p]
+set_property -dict {PACKAGE_PIN E14 IOSTANDARD LVDS} [get_ports ref_clk_125_clk_n]
 # Done by the clocking wizard
 #create_clock -period 8.000 -name ref_clk_125 [get_ports ref_clk_125_clk_p]
 # 125 MHz reference clock (from the board)

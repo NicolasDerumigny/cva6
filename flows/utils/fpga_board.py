@@ -555,6 +555,8 @@ FPGA_CORE_EXCLUDED = [
     "core/cache_subsystem/hpdcache/rtl/src/common/macros/behav/hpdcache_sram_1rw.sv",
     "core/cache_subsystem/hpdcache/rtl/src/common/macros/behav/hpdcache_sram_wbyteenable_1rw.sv",
     "core/cache_subsystem/hpdcache/rtl/src/common/macros/behav/hpdcache_sram_wmask_1rw.sv",
+    "core/cva6_example_l15.sv",
+    "vendor/pulp-platform/common_cells/src/unread.sv",
     "vendor/pulp-platform/tech_cells_generic/src/rtl/tc_sram.sv",
     "core/include/instr_tracer_pkg.sv",
     "common/local/util/instr_tracer.sv",

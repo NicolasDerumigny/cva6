@@ -18,19 +18,9 @@ module cva6_multicore_hpdcache_wrapper
 #(
     parameter config_pkg::cva6_cfg_t CVA6Cfg = config_pkg::cva6_cfg_empty,
     parameter hpdcache_pkg::hpdcache_cfg_t HPDcacheCfg = '0,
-    parameter type ypb_store_req_t = logic,
-    parameter type ypb_store_rsp_t = logic,
-    parameter type ypb_amo_req_t = logic,
-    parameter type ypb_amo_rsp_t = logic,
-    parameter type ypb_load_req_t = logic,
-    parameter type ypb_load_rsp_t = logic,
-    parameter type ypb_mmu_ptw_req_t = logic,
-    parameter type ypb_mmu_ptw_rsp_t = logic,
-    parameter type ypb_zcmt_req_t = logic,
-    parameter type ypb_zcmt_rsp_t = logic,
+    parameter type dcache_req_i_t = logic,
+    parameter type dcache_req_o_t = logic,
     parameter unsigned NrHarts = 1,
-    //  Requesters the shared L1d has per hart: the load port, the store/AMO
-    //  port, the page table walker port and the Zcmt port
     parameter unsigned NumPorts = 4,
     parameter unsigned NrHwPrefetchers = 4,
 
@@ -79,25 +69,12 @@ module cva6_multicore_hpdcache_wrapper
     // Load or store miss - PERF_COUNTERS
     output logic [NrHarts-1:0] dcache_miss_o,
 
-    //  Memory ports of the harts, in the YPB protocol the pipeline speaks
-    //  natively.  Each hart has four of them -- load, store, AMO, page table
-    //  walker, Zcmt -- and each becomes one requester of the shared cache,
-    //  numbered __idx(class, hart) below.
-    // Load cache input request/response ports - EX_STAGE
-    input  ypb_load_req_t     [NrHarts-1:0] ypb_load_req_i,
-    output ypb_load_rsp_t     [NrHarts-1:0] ypb_load_rsp_o,
-    // Store cache input request/response ports - EX_STAGE
-    input  ypb_store_req_t    [NrHarts-1:0] ypb_store_req_i,
-    output ypb_store_rsp_t    [NrHarts-1:0] ypb_store_rsp_o,
-    // AMO request/response ports - EX_STAGE
-    input  ypb_amo_req_t      [NrHarts-1:0] ypb_amo_req_i,
-    output ypb_amo_rsp_t      [NrHarts-1:0] ypb_amo_rsp_o,
-    // MMU page table walker request/response ports - MMU
-    input  ypb_mmu_ptw_req_t  [NrHarts-1:0] ypb_mmu_ptw_req_i,
-    output ypb_mmu_ptw_rsp_t  [NrHarts-1:0] ypb_mmu_ptw_rsp_o,
-    // Zcmt request/response ports - ID_STAGE
-    input  ypb_zcmt_req_t     [NrHarts-1:0] ypb_zcmt_req_i,
-    output ypb_zcmt_rsp_t     [NrHarts-1:0] ypb_zcmt_rsp_o,
+    // AMO request/response - EX_STAGE
+    input  ariane_pkg::amo_req_t  [NrHarts-1:0]               dcache_amo_req_i,
+    output ariane_pkg::amo_resp_t [NrHarts-1:0]               dcache_amo_resp_o,
+    // Data cache input request/response ports - EX_STAGE
+    input  dcache_req_i_t         [NrHarts-1:0][NumPorts-1:0] dcache_req_ports_i,
+    output dcache_req_o_t         [NrHarts-1:0][NumPorts-1:0] dcache_req_ports_o,
     // Write buffer status - EX_STAGE
     output logic                  [NrHarts-1:0]               wbuffer_empty_o,
     output logic                  [NrHarts-1:0]               wbuffer_not_ni_o,
@@ -209,21 +186,49 @@ module cva6_multicore_hpdcache_wrapper
     end
   endgenerate
 
-  //  Every hart reaches the shared D$ through four requesters of its own, the
-  //  same four main's cva6_hpdcache_wrapper gives a single core: a load port, a
-  //  store/AMO port, and, when they are configured, a MMU page table walker and
-  //  a Zcmt port.  They are all main's cva6_hpdcache_if_adapter, which turns the
-  //  YPB requests of the pipeline into requests of the hpdcache; the source id
-  //  must be the index of the requester, since the cache routes the response
-  //  back with it.
-  localparam int unsigned LOAD_INDEX = 0;
-  localparam int unsigned STORE_AMO_INDEX = 1;
-  localparam int unsigned MMU_PTW_INDEX = 2;
-  localparam int unsigned ZCMT_INDEX = 3;
-
   generate
     for (genvar HartId = 0; HartId < NrHarts; HartId++) begin : gen_cva6_hpdcache_core_if_adapter
-      cva6_hpdcache_if_adapter #(
+      for (genvar r = 0; r < (NumPorts - 1); r++) begin : gen_cva6_hpdcache_load_if_adapter
+        cva6_multicore_hpdcache_if_adapter #(
+            .CVA6Cfg              (CVA6Cfg),
+            .HPDcacheCfg          (HPDcacheCfg),
+            .hpdcache_tag_t       (hpdcache_tag_t),
+            .hpdcache_req_offset_t(hpdcache_req_offset_t),
+            .hpdcache_req_sid_t   (hpdcache_req_sid_t),
+            .hpdcache_req_t       (hpdcache_req_t),
+            .hpdcache_rsp_t       (hpdcache_rsp_t),
+            .dcache_req_i_t       (dcache_req_i_t),
+            .dcache_req_o_t       (dcache_req_o_t),
+            .InvalidateOnFlush    (1'b0),
+            .IsLoadPort           (1'b1)
+        ) i_cva6_hpdcache_load_if_adapter (
+            .clk_i,
+            .rst_ni,
+
+            .hpdcache_req_sid_i(hpdcache_req_sid_t'(__idx(r, HartId))),
+
+            .cva6_req_i     (dcache_req_ports_i[HartId][r]),
+            .cva6_req_o     (dcache_req_ports_o[HartId][r]),
+            .cva6_amo_req_i ('0),
+            .cva6_amo_resp_o(  /* unused */),
+
+            .cva6_dcache_flush_i    (1'b0),
+            .cva6_dcache_flush_ack_o(  /* unused */),
+
+            .hpdcache_req_valid_o(dcache_req_valid[__idx(r, HartId)]),
+            .hpdcache_req_ready_i(dcache_req_ready[__idx(r, HartId)]),
+            .hpdcache_req_o      (dcache_req[__idx(r, HartId)]),
+            .hpdcache_req_abort_o(dcache_req_abort[__idx(r, HartId)]),
+            .hpdcache_req_tag_o  (dcache_req_tag[__idx(r, HartId)]),
+            .hpdcache_req_pma_o  (dcache_req_pma[__idx(r, HartId)]),
+
+            .hpdcache_rsp_valid_i(dcache_rsp_valid[__idx(r, HartId)]),
+            .hpdcache_rsp_i      (dcache_rsp[__idx(r, HartId)])
+        );
+      end
+
+      // Store/AMO port
+      cva6_multicore_hpdcache_if_adapter #(
           .CVA6Cfg              (CVA6Cfg),
           .HPDcacheCfg          (HPDcacheCfg),
           .hpdcache_tag_t       (hpdcache_tag_t),
@@ -231,253 +236,58 @@ module cva6_multicore_hpdcache_wrapper
           .hpdcache_req_sid_t   (hpdcache_req_sid_t),
           .hpdcache_req_t       (hpdcache_req_t),
           .hpdcache_rsp_t       (hpdcache_rsp_t),
-          .ypb_store_req_t      (ypb_store_req_t),
-          .ypb_store_rsp_t      (ypb_store_rsp_t),
-          .ypb_amo_req_t        (ypb_amo_req_t),
-          .ypb_amo_rsp_t        (ypb_amo_rsp_t),
-          .ypb_load_req_t       (ypb_load_req_t),
-          .ypb_load_rsp_t       (ypb_load_rsp_t),
-          .ypb_mmu_ptw_req_t    (ypb_mmu_ptw_req_t),
-          .ypb_mmu_ptw_rsp_t    (ypb_mmu_ptw_rsp_t),
-          .ypb_zcmt_req_t       (ypb_zcmt_req_t),
-          .ypb_zcmt_rsp_t       (ypb_zcmt_rsp_t),
-          .InvalidateOnFlush    (1'b0),
-          .IsLoadPort           (1'b1),
-          .IsMmuPtwPort         (1'b0),
-          .IsZcmtPort           (1'b0)
-      ) i_cva6_hpdcache_load_if_adapter (
-          .clk_i,
-          .rst_ni,
-
-          .hpdcache_req_sid_i(hpdcache_req_sid_t'(__idx(LOAD_INDEX, HartId))),
-
-          .ypb_store_req_i  ('0),
-          .ypb_store_rsp_o  (  /* unused */),
-          .ypb_amo_req_i    ('0),
-          .ypb_amo_rsp_o    (  /* unused */),
-          .ypb_load_req_i   (ypb_load_req_i[HartId]),
-          .ypb_load_rsp_o   (ypb_load_rsp_o[HartId]),
-          .ypb_mmu_ptw_req_i('0),
-          .ypb_mmu_ptw_rsp_o(  /* unused */),
-          .ypb_zcmt_req_i   ('0),
-          .ypb_zcmt_rsp_o   (  /* unused */),
-
-          .cva6_dcache_flush_i    (1'b0),
-          .cva6_dcache_flush_ack_o(  /* unused */),
-
-          .hpdcache_req_valid_o(dcache_req_valid[__idx(LOAD_INDEX, HartId)]),
-          .hpdcache_req_ready_i(dcache_req_ready[__idx(LOAD_INDEX, HartId)]),
-          .hpdcache_req_o      (dcache_req[__idx(LOAD_INDEX, HartId)]),
-          .hpdcache_req_abort_o(dcache_req_abort[__idx(LOAD_INDEX, HartId)]),
-          .hpdcache_req_tag_o  (dcache_req_tag[__idx(LOAD_INDEX, HartId)]),
-          .hpdcache_req_pma_o  (dcache_req_pma[__idx(LOAD_INDEX, HartId)]),
-
-          .hpdcache_rsp_valid_i(dcache_rsp_valid[__idx(LOAD_INDEX, HartId)]),
-          .hpdcache_rsp_i      (dcache_rsp[__idx(LOAD_INDEX, HartId)])
-      );
-
-      cva6_hpdcache_if_adapter #(
-          .CVA6Cfg              (CVA6Cfg),
-          .HPDcacheCfg          (HPDcacheCfg),
-          .hpdcache_tag_t       (hpdcache_tag_t),
-          .hpdcache_req_offset_t(hpdcache_req_offset_t),
-          .hpdcache_req_sid_t   (hpdcache_req_sid_t),
-          .hpdcache_req_t       (hpdcache_req_t),
-          .hpdcache_rsp_t       (hpdcache_rsp_t),
-          .ypb_store_req_t      (ypb_store_req_t),
-          .ypb_store_rsp_t      (ypb_store_rsp_t),
-          .ypb_amo_req_t        (ypb_amo_req_t),
-          .ypb_amo_rsp_t        (ypb_amo_rsp_t),
-          .ypb_load_req_t       (ypb_load_req_t),
-          .ypb_load_rsp_t       (ypb_load_rsp_t),
-          .ypb_mmu_ptw_req_t    (ypb_mmu_ptw_req_t),
-          .ypb_mmu_ptw_rsp_t    (ypb_mmu_ptw_rsp_t),
-          .ypb_zcmt_req_t       (ypb_zcmt_req_t),
-          .ypb_zcmt_rsp_t       (ypb_zcmt_rsp_t),
+          .dcache_req_i_t       (dcache_req_i_t),
+          .dcache_req_o_t       (dcache_req_o_t),
           .InvalidateOnFlush    (CVA6Cfg.DcacheInvalidateOnFlush),
-          .IsLoadPort           (1'b0),
-          .IsMmuPtwPort         (1'b0),
-          .IsZcmtPort           (1'b0)
-      ) i_cva6_hpdcache_store_amo_if_adapter (
+          .IsLoadPort           (1'b0)
+      ) i_cva6_hpdcache_store_if_adapter (
           .clk_i,
           .rst_ni,
 
-          .hpdcache_req_sid_i(hpdcache_req_sid_t'(__idx(STORE_AMO_INDEX, HartId))),
+          .hpdcache_req_sid_i(hpdcache_req_sid_t'(__idx(NumPorts - 1, HartId))),
 
-          .ypb_store_req_i  (ypb_store_req_i[HartId]),
-          .ypb_store_rsp_o  (ypb_store_rsp_o[HartId]),
-          .ypb_amo_req_i    (ypb_amo_req_i[HartId]),
-          .ypb_amo_rsp_o    (ypb_amo_rsp_o[HartId]),
-          .ypb_load_req_i   ('0),
-          .ypb_load_rsp_o   (  /* unused */),
-          .ypb_mmu_ptw_req_i('0),
-          .ypb_mmu_ptw_rsp_o(  /* unused */),
-          .ypb_zcmt_req_i   ('0),
-          .ypb_zcmt_rsp_o   (  /* unused */),
+          .cva6_req_i     (dcache_req_ports_i[HartId][NumPorts-1]),
+          .cva6_req_o     (dcache_req_ports_o[HartId][NumPorts-1]),
+          .cva6_amo_req_i (dcache_amo_req_i[HartId]),
+          .cva6_amo_resp_o(dcache_amo_resp_o[HartId]),
 
           .cva6_dcache_flush_i    (dcache_flush_i[HartId]),
           .cva6_dcache_flush_ack_o(dcache_flush_ack_o[HartId]),
 
-          .hpdcache_req_valid_o(dcache_req_valid[__idx(STORE_AMO_INDEX, HartId)]),
-          .hpdcache_req_ready_i(dcache_req_ready[__idx(STORE_AMO_INDEX, HartId)]),
-          .hpdcache_req_o      (dcache_req[__idx(STORE_AMO_INDEX, HartId)]),
-          .hpdcache_req_abort_o(dcache_req_abort[__idx(STORE_AMO_INDEX, HartId)]),
-          .hpdcache_req_tag_o  (dcache_req_tag[__idx(STORE_AMO_INDEX, HartId)]),
-          .hpdcache_req_pma_o  (dcache_req_pma[__idx(STORE_AMO_INDEX, HartId)]),
+          .hpdcache_req_valid_o(dcache_req_valid[__idx(NumPorts-1, HartId)]),
+          .hpdcache_req_ready_i(dcache_req_ready[__idx(NumPorts-1, HartId)]),
+          .hpdcache_req_o      (dcache_req[__idx(NumPorts-1, HartId)]),
+          .hpdcache_req_abort_o(dcache_req_abort[__idx(NumPorts-1, HartId)]),
+          .hpdcache_req_tag_o  (dcache_req_tag[__idx(NumPorts-1, HartId)]),
+          .hpdcache_req_pma_o  (dcache_req_pma[__idx(NumPorts-1, HartId)]),
 
-          .hpdcache_rsp_valid_i(dcache_rsp_valid[__idx(STORE_AMO_INDEX, HartId)]),
-          .hpdcache_rsp_i      (dcache_rsp[__idx(STORE_AMO_INDEX, HartId)])
+          .hpdcache_rsp_valid_i(dcache_rsp_valid[__idx(NumPorts-1, HartId)]),
+          .hpdcache_rsp_i      (dcache_rsp[__idx(NumPorts-1, HartId)])
       );
 
-      if (CVA6Cfg.MmuPresent) begin : gen_cva6_hpdcache_mmu_ptw_if_adapter
-        cva6_hpdcache_if_adapter #(
-            .CVA6Cfg              (CVA6Cfg),
-            .HPDcacheCfg          (HPDcacheCfg),
-            .hpdcache_tag_t       (hpdcache_tag_t),
-            .hpdcache_req_offset_t(hpdcache_req_offset_t),
-            .hpdcache_req_sid_t   (hpdcache_req_sid_t),
-            .hpdcache_req_t       (hpdcache_req_t),
-            .hpdcache_rsp_t       (hpdcache_rsp_t),
-            .ypb_store_req_t      (ypb_store_req_t),
-            .ypb_store_rsp_t      (ypb_store_rsp_t),
-            .ypb_amo_req_t        (ypb_amo_req_t),
-            .ypb_amo_rsp_t        (ypb_amo_rsp_t),
-            .ypb_load_req_t       (ypb_load_req_t),
-            .ypb_load_rsp_t       (ypb_load_rsp_t),
-            .ypb_mmu_ptw_req_t    (ypb_mmu_ptw_req_t),
-            .ypb_mmu_ptw_rsp_t    (ypb_mmu_ptw_rsp_t),
-            .ypb_zcmt_req_t       (ypb_zcmt_req_t),
-            .ypb_zcmt_rsp_t       (ypb_zcmt_rsp_t),
-            .InvalidateOnFlush    (1'b0),
-            .IsLoadPort           (1'b0),
-            .IsMmuPtwPort         (1'b1),
-            .IsZcmtPort           (1'b0)
-        ) i_cva6_hpdcache_mmu_ptw_if_adapter (
-            .clk_i,
-            .rst_ni,
-
-            .hpdcache_req_sid_i(hpdcache_req_sid_t'(__idx(MMU_PTW_INDEX, HartId))),
-
-            .ypb_store_req_i  ('0),
-            .ypb_store_rsp_o  (  /* unused */),
-            .ypb_amo_req_i    ('0),
-            .ypb_amo_rsp_o    (  /* unused */),
-            .ypb_load_req_i   ('0),
-            .ypb_load_rsp_o   (  /* unused */),
-            .ypb_mmu_ptw_req_i(ypb_mmu_ptw_req_i[HartId]),
-            .ypb_mmu_ptw_rsp_o(ypb_mmu_ptw_rsp_o[HartId]),
-            .ypb_zcmt_req_i   ('0),
-            .ypb_zcmt_rsp_o   (  /* unused */),
-
-            .cva6_dcache_flush_i    (1'b0),
-            .cva6_dcache_flush_ack_o(  /* unused */),
-
-            .hpdcache_req_valid_o(dcache_req_valid[__idx(MMU_PTW_INDEX, HartId)]),
-            .hpdcache_req_ready_i(dcache_req_ready[__idx(MMU_PTW_INDEX, HartId)]),
-            .hpdcache_req_o      (dcache_req[__idx(MMU_PTW_INDEX, HartId)]),
-            .hpdcache_req_abort_o(dcache_req_abort[__idx(MMU_PTW_INDEX, HartId)]),
-            .hpdcache_req_tag_o  (dcache_req_tag[__idx(MMU_PTW_INDEX, HartId)]),
-            .hpdcache_req_pma_o  (dcache_req_pma[__idx(MMU_PTW_INDEX, HartId)]),
-
-            .hpdcache_rsp_valid_i(dcache_rsp_valid[__idx(MMU_PTW_INDEX, HartId)]),
-            .hpdcache_rsp_i      (dcache_rsp[__idx(MMU_PTW_INDEX, HartId)])
-        );
-      end else begin : gen_cva6_hpdcache_no_mmu_ptw
-        assign dcache_req_valid[__idx(MMU_PTW_INDEX, HartId)] = 1'b0;
-        assign dcache_req_abort[__idx(MMU_PTW_INDEX, HartId)] = 1'b0;
-        assign dcache_req[__idx(MMU_PTW_INDEX, HartId)] = '0;
-        assign dcache_req_tag[__idx(MMU_PTW_INDEX, HartId)] = '0;
-        assign dcache_req_pma[__idx(MMU_PTW_INDEX, HartId)] = '0;
-      end
-
-      if (CVA6Cfg.RVZCMT) begin : gen_cva6_hpdcache_zcmt_if_adapter
-        cva6_hpdcache_if_adapter #(
-            .CVA6Cfg              (CVA6Cfg),
-            .HPDcacheCfg          (HPDcacheCfg),
-            .hpdcache_tag_t       (hpdcache_tag_t),
-            .hpdcache_req_offset_t(hpdcache_req_offset_t),
-            .hpdcache_req_sid_t   (hpdcache_req_sid_t),
-            .hpdcache_req_t       (hpdcache_req_t),
-            .hpdcache_rsp_t       (hpdcache_rsp_t),
-            .ypb_store_req_t      (ypb_store_req_t),
-            .ypb_store_rsp_t      (ypb_store_rsp_t),
-            .ypb_amo_req_t        (ypb_amo_req_t),
-            .ypb_amo_rsp_t        (ypb_amo_rsp_t),
-            .ypb_load_req_t       (ypb_load_req_t),
-            .ypb_load_rsp_t       (ypb_load_rsp_t),
-            .ypb_mmu_ptw_req_t    (ypb_mmu_ptw_req_t),
-            .ypb_mmu_ptw_rsp_t    (ypb_mmu_ptw_rsp_t),
-            .ypb_zcmt_req_t       (ypb_zcmt_req_t),
-            .ypb_zcmt_rsp_t       (ypb_zcmt_rsp_t),
-            .InvalidateOnFlush    (1'b0),
-            .IsLoadPort           (1'b0),
-            .IsMmuPtwPort         (1'b0),
-            .IsZcmtPort           (1'b1)
-        ) i_cva6_hpdcache_zcmt_if_adapter (
-            .clk_i,
-            .rst_ni,
-
-            .hpdcache_req_sid_i(hpdcache_req_sid_t'(__idx(ZCMT_INDEX, HartId))),
-
-            .ypb_store_req_i  ('0),
-            .ypb_store_rsp_o  (  /* unused */),
-            .ypb_amo_req_i    ('0),
-            .ypb_amo_rsp_o    (  /* unused */),
-            .ypb_load_req_i   ('0),
-            .ypb_load_rsp_o   (  /* unused */),
-            .ypb_mmu_ptw_req_i('0),
-            .ypb_mmu_ptw_rsp_o(  /* unused */),
-            .ypb_zcmt_req_i   (ypb_zcmt_req_i[HartId]),
-            .ypb_zcmt_rsp_o   (ypb_zcmt_rsp_o[HartId]),
-
-            .cva6_dcache_flush_i    (1'b0),
-            .cva6_dcache_flush_ack_o(  /* unused */),
-
-            .hpdcache_req_valid_o(dcache_req_valid[__idx(ZCMT_INDEX, HartId)]),
-            .hpdcache_req_ready_i(dcache_req_ready[__idx(ZCMT_INDEX, HartId)]),
-            .hpdcache_req_o      (dcache_req[__idx(ZCMT_INDEX, HartId)]),
-            .hpdcache_req_abort_o(dcache_req_abort[__idx(ZCMT_INDEX, HartId)]),
-            .hpdcache_req_tag_o  (dcache_req_tag[__idx(ZCMT_INDEX, HartId)]),
-            .hpdcache_req_pma_o  (dcache_req_pma[__idx(ZCMT_INDEX, HartId)]),
-
-            .hpdcache_rsp_valid_i(dcache_rsp_valid[__idx(ZCMT_INDEX, HartId)]),
-            .hpdcache_rsp_i      (dcache_rsp[__idx(ZCMT_INDEX, HartId)])
-        );
-      end else begin : gen_cva6_hpdcache_no_zcmt
-        assign dcache_req_valid[__idx(ZCMT_INDEX, HartId)] = 1'b0;
-        assign dcache_req_abort[__idx(ZCMT_INDEX, HartId)] = 1'b0;
-        assign dcache_req[__idx(ZCMT_INDEX, HartId)] = '0;
-        assign dcache_req_tag[__idx(ZCMT_INDEX, HartId)] = '0;
-        assign dcache_req_pma[__idx(ZCMT_INDEX, HartId)] = '0;
-      end
-
       //  Snoop load port
-      assign snoop_valid[HartId][0] = dcache_req_valid[__idx(LOAD_INDEX, HartId)] &
-                                      dcache_req_ready[__idx(LOAD_INDEX, HartId)];
-      assign snoop_abort[HartId][0] = dcache_req_abort[__idx(LOAD_INDEX, HartId)];
-      assign snoop_addr_offset[HartId][0] = dcache_req[__idx(LOAD_INDEX, HartId)].addr_offset;
-      assign snoop_addr_tag[HartId][0] = dcache_req_tag[__idx(LOAD_INDEX, HartId)];
-      assign snoop_phys_indexed[HartId][0] = dcache_req[__idx(LOAD_INDEX, HartId)].phys_indexed;
+      assign snoop_valid[HartId][0] = dcache_req_valid[__idx(
+          1, HartId
+      )] & dcache_req_ready[__idx(
+          1, HartId
+      )];
+      assign snoop_abort[HartId][0] = dcache_req_abort[__idx(1, HartId)];
+      assign snoop_addr_offset[HartId][0] = dcache_req[__idx(1, HartId)].addr_offset;
+      assign snoop_addr_tag[HartId][0] = dcache_req_tag[__idx(1, HartId)];
+      assign snoop_phys_indexed[HartId][0] = dcache_req[__idx(1, HartId)].phys_indexed;
 
       //  Snoop Store/AMO port
-      assign snoop_valid[HartId][1] = dcache_req_valid[__idx(STORE_AMO_INDEX, HartId)] &
-                                      dcache_req_ready[__idx(STORE_AMO_INDEX, HartId)];
-      assign snoop_abort[HartId][1] = dcache_req_abort[__idx(STORE_AMO_INDEX, HartId)];
-      assign snoop_addr_offset[HartId][1] = dcache_req[__idx(STORE_AMO_INDEX, HartId)].addr_offset;
-      assign snoop_addr_tag[HartId][1] = dcache_req_tag[__idx(STORE_AMO_INDEX, HartId)];
-      assign snoop_phys_indexed[HartId][1] = dcache_req[__idx(STORE_AMO_INDEX, HartId)].phys_indexed;
+      assign snoop_valid[HartId][1] = dcache_req_valid[__idx(
+          NumPorts-1, HartId
+      )] & dcache_req_ready[__idx(
+          NumPorts-1, HartId
+      )];
+      assign snoop_abort[HartId][1] = dcache_req_abort[__idx(NumPorts-1, HartId)];
+      assign snoop_addr_offset[HartId][1] = dcache_req[__idx(NumPorts-1, HartId)].addr_offset;
+      assign snoop_addr_tag[HartId][1] = dcache_req_tag[__idx(NumPorts-1, HartId)];
+      assign snoop_phys_indexed[HartId][1] = dcache_req[__idx(NumPorts-1, HartId)].phys_indexed;
     end
   endgenerate
-
-  //  The hardware prefetcher requester is reserved by nRequesters but its
-  //  instance below is commented out: its slot of the request bus has to be
-  //  driven all the same, since an undriven requester would feed X into the
-  //  arbiter of the cache, which grants the requesters one at a time.
-  assign dcache_req_valid[HPDCACHE_NREQUESTERS-1] = 1'b0;
-  assign dcache_req_abort[HPDCACHE_NREQUESTERS-1] = 1'b0;
-  assign dcache_req[HPDCACHE_NREQUESTERS-1] = '0;
-  assign dcache_req_tag[HPDCACHE_NREQUESTERS-1] = '0;
-  assign dcache_req_pma[HPDCACHE_NREQUESTERS-1] = '0;
 
   generate
     for (genvar h = 0; h < NrHwPrefetchers; h++) begin : gen_hwpf_throttle

@@ -27,6 +27,20 @@ module cva6_multicore
       rvfi_probes_instr_t instr;
     },
 
+    // Exceptions
+    parameter type exception_t = struct packed {
+      logic [CVA6Cfg.XLEN-1:0] cause;  // cause of exception
+      logic [CVA6Cfg.XLEN-1:0] tval;  // additional information of causing exception
+      // (e.g.: instruction causing it), address of LD/ST fault
+      logic [CVA6Cfg.GPLEN-1:0] tval2;  // additional information when the causing
+      // exception in a guest exception
+      logic [31:0] tinst;  // transformed instruction information
+      logic gva;  // signals when a guest virtual address is written to tval
+      logic valid;
+      //timing of exception, timing = 0 : break immediately or timing = 1 break immediatemy AFTER (let current instruction commit but only this one)
+      logic timing;
+    },
+
     // CVXIF Types
     parameter type readregflags_t = `READREGFLAGS_T(CVA6Cfg),
     parameter type writeregflags_t = `WRITEREGFLAGS_T(CVA6Cfg),
@@ -51,22 +65,38 @@ module cva6_multicore
     parameter int unsigned NrHarts = 1,
 
     // ----- Cache types -----
+    // cache request ports
+    // I$ address translation requests
+    localparam type icache_areq_t = struct packed {
+      logic                    fetch_valid;      // address translation valid
+      logic [CVA6Cfg.PLEN-1:0] fetch_paddr;      // physical address in
+      exception_t              fetch_exception;  // exception occurred during fetch
+    },
+    localparam type icache_arsp_t = struct packed {
+      logic                    fetch_req;    // address translation request
+      logic [CVA6Cfg.VLEN-1:0] fetch_vaddr;  // virtual address out
+    },
+
+    // I$ data requests
+    localparam type icache_dreq_t = struct packed {
+      logic                    req;      // we request a new word
+      logic                    kill_s1;  // kill the current request
+      logic                    kill_s2;  // kill the last request
+      logic                    spec;     // request is speculative
+      logic [CVA6Cfg.VLEN-1:0] vaddr;    // 1st cycle: 12 bit index is taken for lookup
+    },
+    localparam type icache_drsp_t = struct packed {
+      logic                                ready;  // icache is ready
+      logic                                valid;  // signals a valid read
+      logic [CVA6Cfg.FETCH_WIDTH-1:0]      data;   // 2+ cycle out: tag
+      logic [CVA6Cfg.FETCH_USER_WIDTH-1:0] user;   // User bits
+      logic [CVA6Cfg.VLEN-1:0]             vaddr;  // virtual address out
+      exception_t                          ex;     // we've encountered an exception
+    },
+
     // Fetch requests/responses of the hpicache L1 instruction cache (YPB)
     localparam type ypb_fetch_req_t = `YPB_REQ_T(CVA6Cfg, CVA6Cfg.FETCH_WIDTH),
     localparam type ypb_fetch_rsp_t = `YPB_RSP_T(CVA6Cfg, CVA6Cfg.FETCH_WIDTH),
-
-    // LSU, MMU page table walker and Zcmt requests/responses of the shared L1
-    // data cache (YPB, see cva6_multicore_hpdcache_subsystem)
-    localparam type ypb_store_req_t = `YPB_REQ_T(CVA6Cfg, CVA6Cfg.XLEN),
-    localparam type ypb_store_rsp_t = `YPB_RSP_T(CVA6Cfg, CVA6Cfg.XLEN),
-    localparam type ypb_amo_req_t = `YPB_REQ_T(CVA6Cfg, CVA6Cfg.XLEN),
-    localparam type ypb_amo_rsp_t = `YPB_RSP_T(CVA6Cfg, CVA6Cfg.XLEN),
-    localparam type ypb_load_req_t = `YPB_REQ_T(CVA6Cfg, CVA6Cfg.XLEN),
-    localparam type ypb_load_rsp_t = `YPB_RSP_T(CVA6Cfg, CVA6Cfg.XLEN),
-    localparam type ypb_mmu_ptw_req_t = `YPB_REQ_T(CVA6Cfg, CVA6Cfg.XLEN),
-    localparam type ypb_mmu_ptw_rsp_t = `YPB_RSP_T(CVA6Cfg, CVA6Cfg.XLEN),
-    localparam type ypb_zcmt_req_t = `YPB_REQ_T(CVA6Cfg, CVA6Cfg.XLEN),
-    localparam type ypb_zcmt_rsp_t = `YPB_RSP_T(CVA6Cfg, CVA6Cfg.XLEN),
 
     //  AXI identifiers of the memory interfaces
     //  {{{
@@ -102,10 +132,6 @@ module cva6_multicore
     localparam int unsigned MemTidWidth = DCACHE_MEM_ID_WIDTH,
 
     // I$ requests
-    //  The classic miss interface of the L1i of the shared subsystem: the
-    //  multicore top does not use it (its private L1i is the hpicache one, whose
-    //  memory interface goes through its own AXI arbiter), but the subsystem and
-    //  its AXI arbiter still carry it, so the types have to be defined here.
     localparam type icache_req_t = struct packed {
       logic [CVA6Cfg.ICACHE_SET_ASSOC_WIDTH-1:0] way;  // way to replace
       logic [CVA6Cfg.PLEN-1:0] paddr;  // physical address
@@ -123,6 +149,32 @@ module cva6_multicore
         logic [CVA6Cfg.ICACHE_SET_ASSOC_WIDTH-1:0] way;  // way to invalidate
       } inv;  // invalidation vector
       logic [MemTidWidth-1:0] tid;  // thread id (used as transaction id in Ariane)
+    },
+
+    localparam type cbo_t = logic [7:0],
+
+    // D$ data requests
+    localparam type dcache_req_i_t = struct packed {
+      logic [CVA6Cfg.DCACHE_INDEX_WIDTH-1:0] address_index;
+      logic [CVA6Cfg.DCACHE_TAG_WIDTH-1:0]   address_tag;
+      logic [CVA6Cfg.XLEN-1:0]               data_wdata;
+      logic [CVA6Cfg.DCACHE_USER_WIDTH-1:0]  data_wuser;
+      logic                                  data_req;
+      logic                                  data_we;
+      logic [(CVA6Cfg.XLEN/8)-1:0]           data_be;
+      logic [1:0]                            data_size;
+      logic [CVA6Cfg.DcacheIdWidth-1:0]      data_id;
+      logic                                  kill_req;
+      logic                                  tag_valid;
+      cbo_t                                  cbo_op;
+    },
+    localparam type dcache_req_o_t = struct packed {
+      logic                                 data_gnt;
+      logic                                 data_rvalid;
+      logic [CVA6Cfg.DcacheIdWidth-1:0]     data_rid;
+      logic [CVA6Cfg.XLEN-1:0]              data_rdata;
+      logic [CVA6Cfg.DCACHE_USER_WIDTH-1:0] data_ruser;
+      logic                                 data_error;
     },
 
     // AXI types
@@ -214,10 +266,6 @@ module cva6_multicore
     // User bits of the write data issued by the data caches - SUBSYSTEM
     output logic [CVA6Cfg.AxiUserWidth-1:0] dcache_user_o
 );
-  //  The requesters the shared L1d of the multicore SoC sees per hart: the load
-  //  port, the store/AMO port, the page table walker port and the Zcmt port.  The
-  //  shared cache numbers them, per hart, with __idx() below, and adds the
-  //  hardware prefetcher as its own last requester.
   localparam unsigned NUM_CACHE_PORTS = 4;
   localparam unsigned NUM_HW_PREFETCHERS = 4;
 
@@ -264,6 +312,8 @@ module cva6_multicore
   logic [NrHarts-1:0] dcache_dat_unc_err;
   logic [NrHarts-1:0] dcache_dir_cor_err;
   logic [NrHarts-1:0] dcache_dir_unc_err;
+  dcache_req_o_t [NrHarts-1:0][NUM_CACHE_PORTS-1:0] dcache_req_from_cache;
+  dcache_req_i_t [NrHarts-1:0][NUM_CACHE_PORTS-1:0] dcache_req_to_cache;
   logic [NrHarts-1:0] dcache_commit_wbuffer_empty;
   logic [NrHarts-1:0] dcache_commit_wbuffer_not_ni;
 
@@ -349,17 +399,6 @@ module cva6_multicore
   ypb_fetch_req_t [NrHarts-1:0] ypb_fetch_req;
   ypb_fetch_rsp_t [NrHarts-1:0] ypb_fetch_rsp;
 
-  // LSU, MMU page table walker and Zcmt->AXI: shared hpd L1 data cache
-  ypb_load_req_t [NrHarts-1:0] ypb_load_req;
-  ypb_load_rsp_t [NrHarts-1:0] ypb_load_rsp;
-  ypb_store_req_t [NrHarts-1:0] ypb_store_req;
-  ypb_store_rsp_t [NrHarts-1:0] ypb_store_rsp;
-  ypb_amo_req_t [NrHarts-1:0] ypb_amo_req;
-  ypb_amo_rsp_t [NrHarts-1:0] ypb_amo_rsp;
-  ypb_mmu_ptw_req_t [NrHarts-1:0] ypb_mmu_ptw_req;
-  ypb_mmu_ptw_rsp_t [NrHarts-1:0] ypb_mmu_ptw_rsp;
-  ypb_zcmt_req_t [NrHarts-1:0] ypb_zcmt_req;
-  ypb_zcmt_rsp_t [NrHarts-1:0] ypb_zcmt_rsp;
 
   // NoC multiplexer: port 0 is the shared L1d subsystem, 1..NrHarts the L1i
   noc_req_t  [NOC_MUX_PORTS-1:0] noc_mux_req;
@@ -370,8 +409,21 @@ module cva6_multicore
   logic [NrHarts-1:0] icache_miss_ready;
   logic [NrHarts-1:0] icache_miss_resp_valid;
 
+  // AMO
+  amo_req_t [NrHarts-1:0] amo_req;
+  amo_resp_t [NrHarts-1:0] amo_resp;
+
   // Perf counters
   logic [NrHarts-1:0] dcache_miss_cache_perf;
+  logic [NrHarts-1:0][NUM_CACHE_PORTS-1:0][CVA6Cfg.DCACHE_SET_ASSOC-1:0] miss_vld_bits;
+
+  // Accelerator
+  logic [NrHarts-1:0][63:0] inval_addr;
+  logic [NrHarts-1:0] inval_valid;
+  logic [NrHarts-1:0] inval_ready;
+
+  // Data-endian-ness
+  logic [NrHarts-1:0] mbe;
 
 
   // Cores + (private) I$
@@ -381,98 +433,101 @@ module cva6_multicore
       // I$ signals
       logic icache_en_csr;
       logic icache_flush_ctrl_cache;
+      icache_areq_t icache_areq_ex_cache;
+      icache_arsp_t icache_areq_cache_ex;
+      icache_dreq_t icache_dreq_if_cache;
+      icache_drsp_t icache_dreq_cache_if;
+
+      // Perf counters
       logic icache_miss_cache_perf;
 
-      //  The pipeline of the hart: main's CVA6 pipeline, which holds no cache
-      //  and speaks the YPB protocol on its memory interfaces.  Its fetch port
-      //  goes to the private hpicache L1i of the hart, its data ports to the
-      //  shared L1d subsystem below.
-      cva6_pipeline #(
-          // CVA6 config
-          .CVA6Cfg          (CVA6Cfg),
-          // RVFI PROBES
-          .rvfi_probes_t    (rvfi_probes_t),
-          // YPB
-          .ypb_fetch_req_t  (ypb_fetch_req_t),
-          .ypb_fetch_rsp_t  (ypb_fetch_rsp_t),
-          .ypb_store_req_t  (ypb_store_req_t),
-          .ypb_store_rsp_t  (ypb_store_rsp_t),
-          .ypb_amo_req_t    (ypb_amo_req_t),
-          .ypb_amo_rsp_t    (ypb_amo_rsp_t),
-          .ypb_load_req_t   (ypb_load_req_t),
-          .ypb_load_rsp_t   (ypb_load_rsp_t),
-          .ypb_mmu_ptw_req_t(ypb_mmu_ptw_req_t),
-          .ypb_mmu_ptw_rsp_t(ypb_mmu_ptw_rsp_t),
-          .ypb_zcmt_req_t   (ypb_zcmt_req_t),
-          .ypb_zcmt_rsp_t   (ypb_zcmt_rsp_t),
-          // CVXIF
-          .readregflags_t   (readregflags_t),
-          .writeregflags_t  (writeregflags_t),
-          .id_t             (id_t),
-          .hartid_t         (hartid_t),
+      cva6_cacheless #(
+          .CVA6Cfg(CVA6Cfg),
+          .rvfi_probes_instr_t(rvfi_probes_instr_t),
+          .rvfi_probes_csr_t(rvfi_probes_csr_t),
+          .rvfi_probes_t(rvfi_probes_t),
+          .exception_t(exception_t),
+          .icache_areq_t(icache_areq_t),
+          .icache_arsp_t(icache_arsp_t),
+          .icache_dreq_t(icache_dreq_t),
+          .icache_drsp_t(icache_drsp_t),
+          .cbo_t(cbo_t),
+          .dcache_req_i_t(dcache_req_i_t),
+          .dcache_req_o_t(dcache_req_o_t),
+          .readregflags_t(readregflags_t),
+          .writeregflags_t(writeregflags_t),
+          .id_t(id_t),
+          .hartid_t(hartid_t),
           .x_compressed_req_t(x_compressed_req_t),
           .x_compressed_resp_t(x_compressed_resp_t),
-          .x_issue_req_t    (x_issue_req_t),
-          .x_issue_resp_t   (x_issue_resp_t),
-          .x_register_t     (x_register_t),
-          .x_commit_t       (x_commit_t),
-          .x_result_t       (x_result_t),
-          .cvxif_req_t      (cvxif_req_t),
-          .cvxif_resp_t     (cvxif_resp_t)
-          // DCLS: this SoC does not duplicate its cores, so the types of the
-          // signals shared with the common modules keep their default and the
-          // ports are tied off, as cva6_top does when CVA6Cfg.DclsEn is clear.
-      ) i_cva6_pipeline (
-          .clk_i(clk_i),
-          .rst_ni(rst_ni),
-          .boot_addr_i(boot_addr_i),
-          .hart_id_i(CVA6Cfg.XLEN'(HartId)),
-          .irq_i(irq_i[HartId]),
-          .ipi_i(ipi_i[HartId]),
-          .time_irq_i(time_irq_i[HartId]),
-          .debug_req_i(debug_req_i[HartId]),
-          .rvfi_probes_o(rvfi_probes_o[HartId]),
-          .cvxif_req_o(cvxif_req_o[HartId]),
-          .cvxif_resp_i(cvxif_resp_i[HartId]),
+          .x_issue_req_t(x_issue_req_t),
+          .x_issue_resp_t(x_issue_resp_t),
+          .x_register_t(x_register_t),
+          .x_commit_t(x_commit_t),
+          .x_result_t(x_result_t),
+          .NumCachePorts(NUM_CACHE_PORTS)
+      ) i_cva6 (
+          .clk_i                         (clk_i),
+          .rst_ni                        (rst_ni),
+          .boot_addr_i                   (boot_addr_i),
+          .hart_id_i                     (HartId),
+          .irq_i                         (irq_i[HartId]),
+          .ipi_i                         (ipi_i[HartId]),
+          .time_irq_i                    (time_irq_i[HartId]),
+          .debug_req_i                   (debug_req_i[HartId]),
+          .rvfi_probes_o                 (rvfi_probes_o[HartId]),
+          .cvxif_req_o                   (cvxif_req_o[HartId]),
+          .cvxif_resp_i                  (cvxif_resp_i[HartId]),
+          .icache_en_csr_o               (icache_en_csr),
+          .icache_flush_ctrl_cache_o     (icache_flush_ctrl_cache),
+          .dcache_miss_cache_perf_i      (dcache_miss_cache_perf[HartId]),
+          .icache_miss_cache_perf_i      (icache_miss_cache_perf),
+          .icache_areq_ex_cache_o        (icache_areq_ex_cache),
+          .icache_areq_cache_ex_i        (icache_areq_cache_ex),
+          .icache_dreq_if_cache_o        (icache_dreq_if_cache),
+          .icache_dreq_cache_if_i        (icache_dreq_cache_if),
+          .dcache_en_csr_o               (dcache_en_csr[HartId]),
+          .dcache_flush_ctrl_cache_o     (dcache_flush_ctrl_cache[HartId]),
+          .dcache_flush_ack_cache_ctrl_i (dcache_flush_ack_cache_ctrl[HartId]),
+          .dcache_scrub_en_o             (dcache_scrub_en[HartId]),
+          .dcache_scrub_period_o         (dcache_scrub_period[HartId]),
+          .dcache_scrub_cycle_i          (dcache_scrub_cycle[HartId]),
+          .dcache_dat_cor_err_i          (dcache_dat_cor_err[HartId]),
+          .dcache_dat_unc_err_i          (dcache_dat_unc_err[HartId]),
+          .dcache_dir_cor_err_i          (dcache_dir_cor_err[HartId]),
+          .dcache_dir_unc_err_i          (dcache_dir_unc_err[HartId]),
+          .dcache_commit_wbuffer_empty_i (dcache_commit_wbuffer_empty[HartId]),
+          .dcache_commit_wbuffer_not_ni_i(dcache_commit_wbuffer_not_ni[HartId]),
+          .dcache_req_from_cache_i       (dcache_req_from_cache[HartId]),
+          .dcache_req_to_cache_o         (dcache_req_to_cache[HartId]),
+          .amo_req_o                     (amo_req[HartId]),
+          .amo_resp_i                    (amo_resp[HartId]),
+          .miss_vld_bits_i               (miss_vld_bits[HartId]),
+          .inval_ready_i                 (inval_ready[HartId]),
+          .inval_addr_o                  (inval_addr[HartId]),
+          .inval_valid_o                 (inval_valid[HartId]),
+          .mbe_o                         (mbe[HartId])
+      );
 
-          // FROM/TO THE PRIVATE L1 INSTRUCTION CACHE
-
-          .icache_enable_o(icache_en_csr),
-          .icache_flush_o (icache_flush_ctrl_cache),
-          .icache_miss_i  (icache_miss_cache_perf),
-
+      cva6_fetch_bridge #(
+          .CVA6Cfg(CVA6Cfg),
+          .icache_areq_t(icache_areq_t),
+          .icache_arsp_t(icache_arsp_t),
+          .icache_dreq_t(icache_dreq_t),
+          .icache_drsp_t(icache_drsp_t),
+          .ypb_fetch_req_t(ypb_fetch_req_t),
+          .ypb_fetch_rsp_t(ypb_fetch_rsp_t)
+      ) i_fetch_bridge (
+          .clk_i          (clk_i),
+          .rst_ni         (rst_ni),
+          .flush_i        (icache_flush_ctrl_cache),
+          .en_i           (icache_en_csr),
+          .areq_i         (icache_areq_ex_cache),
+          .areq_o         (icache_areq_cache_ex),
+          .dreq_i         (icache_dreq_if_cache),
+          .dreq_o         (icache_dreq_cache_if),
           .ypb_fetch_req_o(ypb_fetch_req[HartId]),
-          .ypb_fetch_rsp_i(ypb_fetch_rsp[HartId]),
-
-          // FROM/TO THE SHARED L1 DATA CACHE
-
-          .dcache_enable_o      (dcache_en_csr[HartId]),
-          .dcache_scrub_enable_o(dcache_scrub_en[HartId]),
-          .dcache_scrub_period_o(dcache_scrub_period[HartId]),
-          .dcache_scrub_cycle_i (dcache_scrub_cycle[HartId]),
-          .dcache_dat_cor_err_i (dcache_dat_cor_err[HartId]),
-          .dcache_dat_unc_err_i (dcache_dat_unc_err[HartId]),
-          .dcache_dir_cor_err_i (dcache_dir_cor_err[HartId]),
-          .dcache_dir_unc_err_i (dcache_dir_unc_err[HartId]),
-          .dcache_flush_o       (dcache_flush_ctrl_cache[HartId]),
-          .dcache_flush_ack_i   (dcache_flush_ack_cache_ctrl[HartId]),
-          .dcache_miss_i        (dcache_miss_cache_perf[HartId]),
-
-          .ypb_store_req_o  (ypb_store_req[HartId]),
-          .ypb_store_rsp_i  (ypb_store_rsp[HartId]),
-          .ypb_amo_req_o    (ypb_amo_req[HartId]),
-          .ypb_amo_rsp_i    (ypb_amo_rsp[HartId]),
-          .ypb_load_req_o   (ypb_load_req[HartId]),
-          .ypb_load_rsp_i   (ypb_load_rsp[HartId]),
-          .ypb_mmu_ptw_req_o(ypb_mmu_ptw_req[HartId]),
-          .ypb_mmu_ptw_rsp_i(ypb_mmu_ptw_rsp[HartId]),
-          .ypb_zcmt_req_o   (ypb_zcmt_req[HartId]),
-          .ypb_zcmt_rsp_i   (ypb_zcmt_rsp[HartId]),
-
-          .dcache_wbuffer_empty_i (dcache_commit_wbuffer_empty[HartId]),
-          .dcache_wbuffer_not_ni_i(dcache_commit_wbuffer_not_ni[HartId]),
-          .dcls_from_common_i     ('0),
-          .dcls_to_common_o       (  /* unused */)
+          .ypb_fetch_rsp_i(ypb_fetch_rsp[HartId])
       );
 
       //  The memory interface between the L1 instruction cache of the hart and
@@ -522,14 +577,9 @@ module cva6_multicore
 
           .icache_enable_i   (icache_en_csr),
           .icache_flush_i    (icache_flush_ctrl_cache),
-          //  The pipeline has no input for the acknowledge of the flush: the
-          //  controller keeps it raised until the cache says it is done by the
-          //  enable of the cache going away, as in the single core SoC.
           .icache_flush_ack_o(  /* unused */),
           .icache_miss_o     (icache_miss_cache_perf),
 
-          //  The fetch port of the pipeline, in the YPB protocol the hpicache
-          //  speaks natively: no bridge between the two.
           .ypb_fetch_req_i(ypb_fetch_req[HartId]),
           .ypb_fetch_rsp_o(ypb_fetch_rsp[HartId]),
 
@@ -600,6 +650,50 @@ module cva6_multicore
           .axi_resp_i(noc_mux_resp[HartId+1])
       );
 
+      //  Assertions
+      //  {{{
+      //  pragma translate_off
+      a_invalid_instruction_fetch :
+      assert property (
+      @(posedge clk_i) disable iff (!rst_ni) icache_dreq_cache_if.valid |-> (|icache_dreq_cache_if.data) !== 1'hX)
+      else
+        $warning(
+            1,
+            "[l1 dcache] reading invalid instructions: vaddr=%08X, data=%08X",
+            icache_dreq_cache_if.vaddr,
+            icache_dreq_cache_if.data
+        );
+
+      a_invalid_write_data :
+      assert property (
+      @(posedge clk_i) disable iff (!rst_ni) dcache_req_to_cache[HartId][2].data_req |-> |dcache_req_to_cache[HartId][2].data_be |-> (|dcache_req_to_cache[HartId][2].data_wdata) !== 1'hX)
+      else
+        $warning(
+            1,
+            "[l1 dcache] writing invalid data: paddr=%016X, be=%02X, data=%016X",
+            {
+              dcache_req_to_cache[HartId][2].address_tag,
+              dcache_req_to_cache[HartId][2].address_index
+            },
+            dcache_req_to_cache[HartId][2].data_be,
+            dcache_req_to_cache[HartId][2].data_wdata
+        );
+
+      for (genvar j = 0; j < 2; j++) begin : gen_assertion
+        a_invalid_read_data :
+        assert property (
+        @(posedge clk_i) disable iff (!rst_ni) dcache_req_from_cache[HartId][j].data_rvalid && ~dcache_req_to_cache[HartId][j].kill_req |-> (|dcache_req_from_cache[HartId][j].data_rdata) !== 1'hX)
+        else
+          $warning(
+              1,
+              "[l1 dcache] reading invalid data on port %01d: data=%016X",
+              j,
+              dcache_req_from_cache[HartId][j].data_rdata
+          );
+      end
+      //  pragma translate_on
+      //  }}}
+
     end
   endgenerate
 
@@ -616,16 +710,8 @@ module cva6_multicore
         .CVA6Cfg(CVA6Cfg),
         .icache_req_t(icache_req_t),
         .icache_rtrn_t(icache_rtrn_t),
-        .ypb_load_req_t(ypb_load_req_t),
-        .ypb_load_rsp_t(ypb_load_rsp_t),
-        .ypb_store_req_t(ypb_store_req_t),
-        .ypb_store_rsp_t(ypb_store_rsp_t),
-        .ypb_amo_req_t(ypb_amo_req_t),
-        .ypb_amo_rsp_t(ypb_amo_rsp_t),
-        .ypb_mmu_ptw_req_t(ypb_mmu_ptw_req_t),
-        .ypb_mmu_ptw_rsp_t(ypb_mmu_ptw_rsp_t),
-        .ypb_zcmt_req_t(ypb_zcmt_req_t),
-        .ypb_zcmt_rsp_t(ypb_zcmt_rsp_t),
+        .dcache_req_i_t(dcache_req_i_t),
+        .dcache_req_o_t(dcache_req_o_t),
         .NrHarts(NrHarts),
         .NumPorts(NUM_CACHE_PORTS),
         .MemTidWidth(MemTidWidth),
@@ -661,16 +747,11 @@ module cva6_multicore
         .dcache_dir_cor_err_o (dcache_dir_cor_err),
         .dcache_dir_unc_err_o (dcache_dir_unc_err),
 
-        .ypb_load_req_i (ypb_load_req),
-        .ypb_load_rsp_o (ypb_load_rsp),
-        .ypb_store_req_i(ypb_store_req),
-        .ypb_store_rsp_o(ypb_store_rsp),
-        .ypb_amo_req_i  (ypb_amo_req),
-        .ypb_amo_rsp_o  (ypb_amo_rsp),
-        .ypb_mmu_ptw_req_i(ypb_mmu_ptw_req),
-        .ypb_mmu_ptw_rsp_o(ypb_mmu_ptw_rsp),
-        .ypb_zcmt_req_i   (ypb_zcmt_req),
-        .ypb_zcmt_rsp_o   (ypb_zcmt_rsp),
+        .dcache_amo_req_i (amo_req),
+        .dcache_amo_resp_o(amo_resp),
+
+        .dcache_req_ports_i(dcache_req_to_cache),
+        .dcache_req_ports_o(dcache_req_from_cache),
 
         .wbuffer_empty_o (dcache_commit_wbuffer_empty),
         .wbuffer_not_ni_o(dcache_commit_wbuffer_not_ni),
@@ -690,6 +771,7 @@ module cva6_multicore
         .noc_req_o (noc_mux_req[0]),
         .noc_resp_i(noc_mux_resp[0])
     );
+    assign inval_ready = 1'b1;
 
   end else begin : gen_unsupported_cache_subsystem
     //  No data cache for those harts: the configuration asks for a memory
@@ -707,19 +789,17 @@ module cva6_multicore
     assign icache_miss_resp             = '0;
     assign dcache_flush_ack_cache_ctrl  = '0;
     assign dcache_miss_cache_perf       = '0;
+    assign miss_vld_bits                = '0;
+    assign dcache_req_from_cache        = '0;
     assign dcache_commit_wbuffer_empty  = '0;
     assign dcache_commit_wbuffer_not_ni = '0;
+    assign amo_resp                     = '0;
+    assign inval_ready                  = '0;
     assign dcache_scrub_cycle           = '0;
     assign dcache_dat_cor_err           = '0;
     assign dcache_dat_unc_err           = '0;
     assign dcache_dir_cor_err           = '0;
     assign dcache_dir_unc_err           = '0;
-    //  The cores keep elaborating: their data ports must not float
-    assign ypb_load_rsp     = '0;
-    assign ypb_store_rsp    = '0;
-    assign ypb_amo_rsp      = '0;
-    assign ypb_mmu_ptw_rsp  = '0;
-    assign ypb_zcmt_rsp     = '0;
   end
 
   //  NoC multiplexer: merge the shared L1d subsystem and the private hpicache

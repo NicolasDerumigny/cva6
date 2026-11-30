@@ -14,6 +14,8 @@ licence: [Vivado prerequisites](../../flows/README.md#vivado-prerequisites).
 |---|---|---|---|
 | [Genesys 2](https://reference.digilentinc.com/reference/programmable-logic/genesys-2/reference-manual) | Xilinx Kintex-7 | `fpga_linux_cv32a6`, `fpga_linux_cv64a6` | `vivado-fpga-*` |
 | [Agilex 7 Development Kit](https://www.intel.la/content/www/xl/es/products/details/fpga/development-kits/agilex/agf014.html) | Intel/Altera | `fpga_linux_cv64a6` | `quartus-fpga-*` |
+| [ZCU104](https://www.amd.com/en/products/adaptive-socs-and-fpgas/evaluation-boards/zcu104.html) | AMD Zynq UltraScale+ MPSoC | `fpga_linux_zcu104` | `vivado-fpga-*` |
+| [PYNQ-Z2](https://www.amd.com/en/corporate/university-program/aup-boards/pynq-z2.html) | Xilinx Zynq-7000 | `fpga_linux_pynq_z2` | `vivado-fpga-*` |
 
 `kc705`, `vc707` and `nexys_video` also build with `vivado-fpga-build
 --board`, but cannot be programmed by the recipes yet. Pre-built
@@ -28,6 +30,57 @@ bootloader and the device tree, a UART and GPIOs on the LEDs.
 The Agilex 7 design (`cva6_altera`, Quartus Prime Pro 24.1) contains a
 DDR4 controller, the JTAG debug port, the boot ROM, a JTAG UART and GPIOs
 on the LEDs.
+
+### ZCU104 and PYNQ-Z2 (this fork)
+
+The Zynq boards of this fork declare their peripherals in a generated
+block design rather than in the nine IP cores of the seven-series boards
+(`bd` and `ips` of their `BoardParams` in
+[`flows/utils/fpga_board.py`](../../flows/utils/fpga_board.py)), and
+`vivado-fpga-build` sources that TCL to wrap the design into `FPGA_TOP`.
+
+- **ZCU104** — tested on Vivado 2024.1. The block design is
+  `corev_apu/fpga/scripts/block_designs/zcu104.tcl`; to use another
+  flavour, delete it and symlink the desired TCL under that name.
+  The design contains a DDR4 controller wired to the SO-DIMM slot with
+  [MTA8ATF1G64HZ](https://www.micron.com/products/memory/dram-modules/sodimm/part-catalog/part-detail/mta8atf1g64hz-3g2r1)
+  timings, the JTAG port, the boot ROM with the zero stage bootloader, a
+  UART routed through the board's USB-to-Quad-UART bridge, an SPI
+  controller on PMOD0 for the SD card (a
+  [PMOD-microSD adapter](https://digilent.com/reference/pmod/pmodmicrosd/start)
+  is needed), the AMD AXI Ethernet MAC on the first port of a
+  [CN0506 FMC module](https://www.analog.com/en/resources/reference-designs/circuits-from-the-lab/cn0506.html)
+  in the flavours that carry it, and GPIOs on the LEDs.
+
+- **PYNQ-Z2** — tested on Vivado 2024.1 at a degraded 25 MHz core clock
+  (50 MHz on the interconnect, to keep memory and peripherals fast). The
+  design gives access to the upper 128 MiB of the board DRAM (double
+  booting Linux on the Arm cores limits it to the 127 lower MiB with the
+  kernel parameter `memory=128M`), the JTAG port, the boot ROM, a UART on
+  the PMODA lower port (a
+  [PMOD-USB-UART adapter](https://digilent.com/reference/pmod/pmodusbuart/start)
+  is needed), an SPI controller on PMODB for the SD card, and GPIOs on the
+  LEDs.
+
+### The project and the bitstream are one recipe
+
+`vivado-fpga-build` covers both things the board flow used to do with a TCL
+script each. Without option it creates the project and takes it to the
+bitstream. With `--project-only` it stops at the project, its block design
+and the output products of its IP cores generated, in
+`build/<target>/fpga/<board>/ariane_xilinx.xpr`: that is the project to open
+in the IDE when the block design itself is what is being looked at — a
+flavour of `zcu104.tcl` being wired up, an IP core whose configuration must
+be checked — and to launch synthesis and implementation from there, with the
+same `RuntimeOptimized` directives the flow sets. It is also the project to
+open in the IDE before reaching for its hardware manager to program the
+board, which is how the Zynq boards are programmed (below). Neither
+path writes the flash image: `--mcs` does that, from the bitstream.
+
+```bash
+# The project alone, to look at the block design of the board
+./cook.py vivado-fpga-build -t fpga_linux_zcu104 --board zcu104 --project-only
+```
 
 ## The chain
 
@@ -85,6 +138,19 @@ Flashing takes a few minutes. Then right click on the FPGA device, Boot
 from Configuration Memory Device (or press the program button of the
 board).
 
+### Flashing the MPSoC boards of this fork
+
+The Zynq boards are programmed from Vivado instead: open the hardware
+manager, connect to the board, right-click on the MPSoC node
+(`xczu7ev_0` on the ZCU104) in the Hardware tab, select
+`ariane_xilinx.bit` and press OK. Flashing takes a couple of seconds and
+booting begins as soon as it is done.
+
+Flashing can also be performed from a booted (Arm side) Linux with the
+[Xilinx FPGA manager](https://xilinx-wiki.atlassian.net/wiki/spaces/A/pages/18841645/Solution+Zynq+PL+Programming+With+FPGA+Manager)
+and the `ariane_xilinx.bin` produced by Vivado's
+[bootgen](https://github.com/Xilinx/bootgen).
+
 ## Booting Linux
 
 The bootloader loads Linux from the SD card. Get an image from the
@@ -101,6 +167,13 @@ The console runs at 115200 baud. The default user is `root`, without
 password. `fpga-linux-boot` answers the shell prompt with `uname -a` and
 passes when the kernel answers. A board that prints nothing is reported
 as an environment failure (console, power, SD card).
+
+The MPSoC boards of this fork boot the same way, with two differences:
+the Linux image toolchain is the fork of
+[cva6-sdk](https://github.com/NicolasDerumigny/cva6-sdk), and the USB
+serial device is probably not `/dev/ttyUSB0` because the host sees the
+board's programming interface first — on the ZCU104 it is
+`/dev/ttyUSB3`.
 
 ## Agilex 7
 
@@ -249,9 +322,43 @@ juart-terminal: "AGF FPGA Development Kit [1-3]", device 1, instance 0
 Hello World!
 ```
 
+### AMD MPSoC boards (this fork)
+
+The CVA6 of the Zynq boards is also debuggable from a booted Arm side
+Linux, through the Xilinx Virtual Cable interface supported by recent
+OpenOCD versions:
+
+- Copy `corev_apu/fpga/ariane-mpsoc.cfg` to the board.
+- Edit `xlnx_axi_xvc dev_addr 0xZZZZZZZ` to the AXI-JTAG address of the
+  board: `0xA0000000` on the ZCU104, `0x43C00000` on the PYNQ-Z2.
+- On the single-core flavours, delete every line naming the second hart:
+  its `target create`, its `riscv set_mem_access`, `$_TARGETNAME_1` in the
+  `target smp` line, and its two `configure` lines.
+- Start OpenOCD and connect GDB to the port it opens:
+
+```
+sudo openocd -f ariane-mpsoc.cfg
+
+Open On-Chip Debugger 0.12.0+dev-gce83008c6 (2025-07-01-09:37)
+...
+Info : Examined RISC-V core; found 2 harts
+Ready for Remote Connections
+Info : Listening on port 6666 for tcl connections
+Info : Listening on port 4444 for telnet connections
+```
+
+The config makes the two harts one SMP target group, so GDB attaches once,
+on the `gdb port` it pins: 51820. Each hart gets the `hwthread` RTOS
+driver, which is what shows the harts as threads in GDB, and the
+`-event halted` hooks halt the peer hart so that the pair stops together
+instead of one hart continuing under the other. `bindto 0.0.0.0` lets you
+attach from another host than the board; drop the line to stay on
+localhost.
+
 ### Both boards
 
-Connect with `telnet` on port 4444 or with GDB:
+Connect with `telnet` on port 4444 or with GDB — port 3333 on the Genesys 2
+and the Agilex 7, the 51820 of the MPSoC config of this fork:
 
 ```
 riscv-none-elf-gdb /path/to/elf

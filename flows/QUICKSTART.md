@@ -182,6 +182,57 @@ The same on VCS is `vcs-testharness-comp`, then `vcs-testharness-run`
 or `--simulator vcs`. The Questa and Xcelium recipes exist but are not
 verified.
 
+### Several harts
+
+The multicore SoC is the same RTL: `--nr-cores` is what makes a build
+multicore. Its harts share their level 1 data cache and each has a hpicache
+instruction cache of its own, so the programs of `verif/tests/multicore` are
+built for as many harts as the design is elaborated with, and checked against
+the lines they print, not only against the exit code they write:
+
+```bash
+# 1. Compile the list: the toolchain must give __thread a real TP-relative
+#    TLS block, which is what keeps one hart_id per hart -- a glibc one, not a
+#    bare-metal newlib toolchain, which falls back to emutls and would have all
+#    the harts share the same hart_id
+./cook.py sw-compile-testlist -t fpga_linux_zcu104 -c <toolchain> \
+  -l verif/tests/testlist_multicore.yaml
+
+# 2. Build the Verilator model with two harts
+./cook.py verilator-testharness-comp -t fpga_linux_zcu104 --nr-cores 2
+
+# 3. Run them all
+./cook.py testharness-run-testlist --simulator verilator -t fpga_linux_zcu104 \
+  -l verif/tests/testlist_multicore.yaml
+```
+
+`./cook.py testharness-regression -r multicore -c <toolchain>` is those steps:
+the lists it runs, and the number of harts and the memory delay of the SoC each
+of them is run on, are the rows of the table at the top of
+`flows/macros/testharness_regression.py`, where a new multicore list is
+declared. The board preset is the one the multicore SoC is verified on: the
+wider presets of the tree do not run these lists -- on `profile_perf64_axi`,
+with its 16-entry load buffer, its superscalar issue and its write-back cache,
+neither hart retires an instruction past the C prologue. A preset has to leave
+the data cache enough AXI identifiers for two harts too: the multicore mux gives
+the shared L1d `AxiIdWidth - clog2(NrHarts + 1)` of them and HPDcache needs one
+per entry of its miss handler plus the all-ones one it keeps for its uncacheable
+accesses, which a preset at `AxiIdWidth` 5, such as `fpga_linux_cv64a6`, cannot
+carry. The hypervisor tests of `verif/tests/custom/rvh`, needing a target whose
+ISA carries H, are the other regression of the same macro: `-r hypervisor`, on
+the upstream `profile_rva23s64`.
+
+Status of the last check, on Verilator 5.050 and `fpga_linux_zcu104` with two
+harts: the three tests of `testlist_multicore.yaml` pass on a plain memory,
+taking 41, 260 and 459 kcycles. The hypervisor list does not pass:
+`hypervisor_satp`, `hypervisor_vsatp` and `hypervisor_hgatp` fail on the H
+targets, at the check which expects a fetch from a page the page table does not
+make executable to fault, the hart having run to that point. The page table
+walker refuses a page without its execute bit when it fills the instruction
+lookaside buffer, so only a walk can raise that fault: either the entry for the
+page outlives the `sfence.vma` meant to drop it, or the store which lowered the
+bit never reached the cache the walk reads.
+
 ### Benchmarks
 
 ```bash

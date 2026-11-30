@@ -16,9 +16,21 @@ module cva6_multicore_hpdcache_subsystem
     parameter config_pkg::cva6_cfg_t CVA6Cfg = config_pkg::cva6_cfg_empty,
     parameter type icache_req_t = logic,
     parameter type icache_rtrn_t = logic,
-    parameter type dcache_req_i_t = logic,
-    parameter type dcache_req_o_t = logic,
+    //  Requests/responses of the memory ports of the pipeline, in the YPB
+    //  protocol (one of each per hart)
+    parameter type ypb_store_req_t = logic,
+    parameter type ypb_store_rsp_t = logic,
+    parameter type ypb_amo_req_t = logic,
+    parameter type ypb_amo_rsp_t = logic,
+    parameter type ypb_load_req_t = logic,
+    parameter type ypb_load_rsp_t = logic,
+    parameter type ypb_mmu_ptw_req_t = logic,
+    parameter type ypb_mmu_ptw_rsp_t = logic,
+    parameter type ypb_zcmt_req_t = logic,
+    parameter type ypb_zcmt_rsp_t = logic,
     parameter unsigned NrHarts = 1,
+    //  Requesters the shared L1d has per hart: the load port, the store/AMO
+    //  port, the page table walker port and the Zcmt port
     parameter unsigned NumPorts = 4,
     parameter unsigned NrHwPrefetchers = 4,
     //  Identifiers of the memory interface.  The multicore top sets all three:
@@ -99,14 +111,29 @@ module cva6_multicore_hpdcache_subsystem
     // Data cache tag error detected but not corrected - CSR_REGFILE
     output logic [NrHarts-1:0] dcache_dir_unc_err_o,
 
-    // AMO request - EX_STAGE
-    input ariane_pkg::amo_req_t [NrHarts-1:0] dcache_amo_req_i,
-    // AMO response - EX_STAGE
-    output ariane_pkg::amo_resp_t [NrHarts-1:0] dcache_amo_resp_o,
-    // Data cache input request ports - EX_STAGE
-    input dcache_req_i_t [NrHarts-1:0][NumPorts-1:0] dcache_req_ports_i,
-    // Data cache output request ports - EX_STAGE
-    output dcache_req_o_t [NrHarts-1:0][NumPorts-1:0] dcache_req_ports_o,
+    //  Memory ports of the harts, in the YPB protocol the pipeline speaks
+    //  natively: the load, store/AMO, page table walker and Zcmt ports of each
+    //  hart.  The wrapper adapts them to the requesters of the shared cache.
+    // Load cache input request ports - EX_STAGE
+    input  ypb_load_req_t     [NrHarts-1:0] ypb_load_req_i,
+    // Load cache output response ports - EX_STAGE
+    output ypb_load_rsp_t     [NrHarts-1:0] ypb_load_rsp_o,
+    // Store cache input request ports - EX_STAGE
+    input  ypb_store_req_t    [NrHarts-1:0] ypb_store_req_i,
+    // Store cache output response ports - EX_STAGE
+    output ypb_store_rsp_t    [NrHarts-1:0] ypb_store_rsp_o,
+    // AMO input request ports - EX_STAGE
+    input  ypb_amo_req_t      [NrHarts-1:0] ypb_amo_req_i,
+    // AMO output response ports - EX_STAGE
+    output ypb_amo_rsp_t      [NrHarts-1:0] ypb_amo_rsp_o,
+    // MMU page table walker input request ports - MMU
+    input  ypb_mmu_ptw_req_t  [NrHarts-1:0] ypb_mmu_ptw_req_i,
+    // MMU page table walker output response ports - MMU
+    output ypb_mmu_ptw_rsp_t  [NrHarts-1:0] ypb_mmu_ptw_rsp_o,
+    // Zcmt input request ports - ID_STAGE
+    input  ypb_zcmt_req_t     [NrHarts-1:0] ypb_zcmt_req_i,
+    // Zcmt output response ports - ID_STAGE
+    output ypb_zcmt_rsp_t     [NrHarts-1:0] ypb_zcmt_rsp_o,
     // Write buffer status to know if empty - EX_STAGE
     output logic [NrHarts-1:0] wbuffer_empty_o,
     // Write buffer status to know if not non idempotent - EX_STAGE
@@ -146,16 +173,18 @@ module cva6_multicore_hpdcache_subsystem
   //  D$ instantiation
   //  {{{
 
-  //    Per hart:
-  //    0: Page-Table Walk (PTW)
-  //    1: Load unit
-  //    2: Accelerator load
-  //    3: Store/AMO
+  //    Per hart, the four memory ports of the pipeline (see the interface
+  //    adapters of cva6_multicore_hpdcache_wrapper, which numbers the requesters
+  //    with __idx(class, hart) = class*NrHarts + hart):
+  //    0: Load unit
+  //    1: Store unit and AMO unit
+  //    2: Page-Table Walker (PTW) of the MMU
+  //    3: Zcmt (compressed jump/table) unit of the ID stage
 
-  //    Last port:
+  //    Last requester:
   //    NrHarts*NumPorts: Hardware Memory Prefetcher (hwpf) - currently not enabled
   localparam unsigned PORTS_PER_HART = NumPorts;
-  localparam unsigned HPDCACHE_NREQUESTERS = (NrHarts * PORTS_PER_HART);  // +1; - Mem prefetcher
+  localparam unsigned HPDCACHE_NREQUESTERS = (NrHarts * PORTS_PER_HART) + 1;  // +1: the mem prefetcher
 
   function automatic hpdcache_pkg::hpdcache_user_cfg_t hpdcacheSetConfig();
     hpdcache_pkg::hpdcache_user_cfg_t userCfg;
@@ -167,7 +196,9 @@ module cva6_multicore_hpdcache_subsystem
     userCfg.clWords = CVA6Cfg.DCACHE_LINE_WIDTH / userCfg.wordWidth;
     userCfg.reqWords = 1;
     userCfg.reqTransIdWidth = CVA6Cfg.DcacheIdWidth;
-    userCfg.reqSrcIdWidth = 3;  // Up to 8 requesters
+    //  HPDcache routes the response of a request back to the requester whose
+    //  identifier it is, so the width of the identifier must cover all of them
+    userCfg.reqSrcIdWidth = __maxu(1, $clog2(userCfg.nRequesters));
     userCfg.victimSel = hpdcache_pkg::HPDCACHE_VICTIM_RANDOM;
     userCfg.dataWaysPerRamWord = __minu(CVA6Cfg.DCACHE_SET_ASSOC, 128 / CVA6Cfg.XLEN);
     userCfg.dataSetsPerRam = CVA6Cfg.DCACHE_NUM_WORDS;
@@ -259,10 +290,18 @@ module cva6_multicore_hpdcache_subsystem
   cva6_multicore_hpdcache_wrapper #(
       .CVA6Cfg                (CVA6Cfg),
       .HPDcacheCfg            (HPDcacheCfg),
-      .dcache_req_i_t         (dcache_req_i_t),
-      .dcache_req_o_t         (dcache_req_o_t),
+      .ypb_store_req_t        (ypb_store_req_t),
+      .ypb_store_rsp_t        (ypb_store_rsp_t),
+      .ypb_amo_req_t          (ypb_amo_req_t),
+      .ypb_amo_rsp_t          (ypb_amo_rsp_t),
+      .ypb_load_req_t         (ypb_load_req_t),
+      .ypb_load_rsp_t         (ypb_load_rsp_t),
+      .ypb_mmu_ptw_req_t      (ypb_mmu_ptw_req_t),
+      .ypb_mmu_ptw_rsp_t      (ypb_mmu_ptw_rsp_t),
+      .ypb_zcmt_req_t         (ypb_zcmt_req_t),
+      .ypb_zcmt_rsp_t         (ypb_zcmt_rsp_t),
       .NrHarts                (NrHarts),
-      .NumPorts               (NumPorts),
+      .NumPorts               (PORTS_PER_HART),
       .NrHwPrefetchers        (NrHwPrefetchers),
       .hpdcache_mem_addr_t    (hpdcache_mem_addr_t),
       .hpdcache_mem_id_t      (hpdcache_mem_id_t),
@@ -292,10 +331,24 @@ module cva6_multicore_hpdcache_subsystem
       .dcache_flush_ack_o(dcache_flush_ack_o),
       .dcache_miss_o     (dcache_miss_o),
 
-      .dcache_amo_req_i  (dcache_amo_req_i),
-      .dcache_amo_resp_o (dcache_amo_resp_o),
-      .dcache_req_ports_i(dcache_req_ports_i),
-      .dcache_req_ports_o(dcache_req_ports_o),
+      .ypb_load_req_i (ypb_load_req_i),
+      .ypb_load_rsp_o (ypb_load_rsp_o),
+      .ypb_store_req_i(ypb_store_req_i),
+      .ypb_store_rsp_o(ypb_store_rsp_o),
+      .ypb_amo_req_i  (ypb_amo_req_i),
+      .ypb_amo_rsp_o  (ypb_amo_rsp_o),
+      .ypb_mmu_ptw_req_i(ypb_mmu_ptw_req_i),
+      .ypb_mmu_ptw_rsp_o(ypb_mmu_ptw_rsp_o),
+      .ypb_zcmt_req_i   (ypb_zcmt_req_i),
+      .ypb_zcmt_rsp_o   (ypb_zcmt_rsp_o),
+
+      .dcache_scrub_enable_i(dcache_scrub_enable_i),
+      .dcache_scrub_period_i(dcache_scrub_period_i),
+      .dcache_scrub_cycle_o (dcache_scrub_cycle_o),
+      .dcache_dat_cor_err_o (dcache_dat_cor_err_o),
+      .dcache_dat_unc_err_o (dcache_dat_unc_err_o),
+      .dcache_dir_cor_err_o (dcache_dir_cor_err_o),
+      .dcache_dir_unc_err_o (dcache_dir_unc_err_o),
 
       .wbuffer_empty_o (wbuffer_empty_o),
       .wbuffer_not_ni_o(wbuffer_not_ni_o),

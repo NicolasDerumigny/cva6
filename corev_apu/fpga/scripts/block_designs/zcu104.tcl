@@ -7,4 +7,4 @@
 #
 # Original Author: Nicolas Derumigny (nicolas.derumigny@inria.fr)
 
-zcu104_100MHz_ethernet.tcl
+zcu104_100MHz_dual_core_ethernet.tcl

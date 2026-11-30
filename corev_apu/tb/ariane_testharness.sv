@@ -24,7 +24,9 @@
 `endif
 
 module ariane_testharness #(
-  parameter config_pkg::cva6_cfg_t CVA6Cfg = build_config_pkg::build_config(cva6_config_pkg::cva6_cfg),
+    parameter config_pkg::cva6_cfg_t CVA6Cfg = build_config_pkg::build_config(
+        cva6_config_pkg::cva6_cfg
+    ),
   //
   parameter int unsigned AXI_USER_WIDTH    = CVA6Cfg.AxiUserWidth,
   parameter int unsigned AXI_USER_EN       = CVA6Cfg.AXI_USER_EN,
@@ -33,15 +35,16 @@ module ariane_testharness #(
   parameter bit          InclSimDTM        = 1'b1,
   parameter int unsigned NUM_WORDS         = 2**25,         // memory size
   parameter bit          StallRandomOutput = 1'b0,
-  parameter bit          StallRandomInput  = 1'b0
+    parameter bit StallRandomInput = 1'b0,
+    parameter int unsigned FixedDelayInput = 0,
+    parameter int unsigned FixedDelayOutput = 0,
+    parameter int NR_CORES = 2
 ) (
   input  logic                           clk_i,
   input  logic                           rtc_i,
   input  logic                           rst_ni,
   output logic [31:0]                    exit_o
 );
-
-  localparam [7:0] hart_id = '0;
 
   // RVFI
   localparam type rvfi_instr_t = `RVFI_INSTR_T(CVA6Cfg);
@@ -67,9 +70,9 @@ module ariane_testharness #(
   int          jtag_enable;
   logic        init_done;
   logic [31:0] jtag_exit, dmi_exit;
-  logic [31:0] rvfi_exit;
-  logic [31:0] tracer_exit;
-  logic [31:0] tandem_exit;
+  logic          [31:0] rvfi_exit          [NR_CORES];
+  logic          [31:0] tracer_exit        [NR_CORES];
+  logic          [31:0] tandem_exit        [NR_CORES];
 
   logic        jtag_TCK;
   logic        jtag_TMS;
@@ -142,9 +145,16 @@ module ariane_testharness #(
   assign debug_req           = (jtag_enable[0]) ? jtag_dmi_req       : dmi_req;
   if (ariane_pkg::RVFI) begin
     // A program under the proxy kernel ends through HTIF, reported by the
-    // SimDTM, and never writes the tohost the RVFI tracer watches
-    assign exit_o              = (jtag_enable[0]) ? jtag_exit          :
-                                 (dmi_exit[0])    ? dmi_exit           : rvfi_exit;
+    // SimDTM, and never writes the tohost the RVFI tracer watches.  With several
+    // cores, a test ends when every core wrote the same value to its own tohost.
+    for (genvar i = 0; i < 32; i++) begin
+      logic [NR_CORES-1:0] rvfi_exit_and;
+      for (genvar HartId = 0; HartId < NR_CORES; HartId++) begin
+        assign rvfi_exit_and[HartId] = rvfi_exit[HartId][i];
+      end
+      assign exit_o[i] = (jtag_enable[0]) ? jtag_exit[i] :
+                         (dmi_exit[0])    ? dmi_exit[i]  : &rvfi_exit_and;
+    end
   end else begin
     assign exit_o              = (jtag_enable[0]) ? jtag_exit          : dmi_exit;
   end
@@ -223,8 +233,7 @@ module ariane_testharness #(
   int dmi_del_cnt_d, dmi_del_cnt_q;
 
   assign dmi_del_cnt_d  = (dmi_del_cnt_q) ? dmi_del_cnt_q - 1 : 0;
-  assign debug_req_core = (dmi_del_cnt_q) ? 1'b0 :
-                          (!debug_enable) ? 1'b0 : debug_req_core_ungtd;
+  assign debug_req_core = (dmi_del_cnt_q) ? 1'b0 : (!debug_enable) ? 1'b0 : debug_req_core_ungtd;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_dmi_del_cnt
     if(!rst_ni) begin
@@ -255,7 +264,7 @@ module ariane_testharness #(
 
   // debug module
   dm_top #(
-    .NrHarts              ( 1                           ),
+      .NrHarts        (NR_CORES),
     .BusWidth             ( AXI_DATA_WIDTH              ),
     .SelectableHarts      ( 1'b1                        )
   ) i_dm_top (
@@ -289,7 +298,6 @@ module ariane_testharness #(
     .dmi_resp_ready_i     ( debug_resp_ready            ),
     .dmi_resp_o           ( debug_resp                  )
   );
-
 
   axi2mem #(
     .AXI_ID_WIDTH   ( ariane_axi_soc::IdWidthSlave ),
@@ -339,7 +347,6 @@ module ariane_testharness #(
     .axi_req_o             ( dm_axi_m_req              ),
     .axi_resp_i            ( dm_axi_m_resp             )
   );
-
 
   // ---------------
   // ROM
@@ -396,7 +403,6 @@ module ariane_testharness #(
     .slv_resp_o ( gpio_resp )
   );
 
-
   // ------------------------------
   // Memory + Exclusive Access
   // ------------------------------
@@ -444,8 +450,8 @@ module ariane_testharness #(
     .AXI_USER_WIDTH      ( AXI_USER_WIDTH               ),
     .STALL_RANDOM_INPUT  ( StallRandomInput             ),
     .STALL_RANDOM_OUTPUT ( StallRandomOutput            ),
-    .FIXED_DELAY_INPUT   ( 0                            ),
-    .FIXED_DELAY_OUTPUT  ( 0                            )
+      .FIXED_DELAY_INPUT  (FixedDelayInput),
+      .FIXED_DELAY_OUTPUT (FixedDelayOutput)
   ) i_axi_delayer (
     .clk_i  ( clk_i        ),
     .rst_ni ( ndmreset_n   ),
@@ -502,16 +508,56 @@ module ariane_testharness #(
   axi_pkg::xbar_rule_64_t [ariane_soc::NB_PERIPHERALS-1:0] addr_map;
 
   assign addr_map = '{
-    '{ idx: ariane_soc::Debug,    start_addr: ariane_soc::DebugBase,    end_addr: ariane_soc::DebugBase + ariane_soc::DebugLength       },
-    '{ idx: ariane_soc::ROM,      start_addr: ariane_soc::ROMBase,      end_addr: ariane_soc::ROMBase + ariane_soc::ROMLength           },
-    '{ idx: ariane_soc::CLINT,    start_addr: ariane_soc::CLINTBase,    end_addr: ariane_soc::CLINTBase + ariane_soc::CLINTLength       },
-    '{ idx: ariane_soc::PLIC,     start_addr: ariane_soc::PLICBase,     end_addr: ariane_soc::PLICBase + ariane_soc::PLICLength         },
-    '{ idx: ariane_soc::UART,     start_addr: ariane_soc::UARTBase,     end_addr: ariane_soc::UARTBase + ariane_soc::UARTLength         },
-    '{ idx: ariane_soc::Timer,    start_addr: ariane_soc::TimerBase,    end_addr: ariane_soc::TimerBase + ariane_soc::TimerLength       },
-    '{ idx: ariane_soc::SPI,      start_addr: ariane_soc::SPIBase,      end_addr: ariane_soc::SPIBase + ariane_soc::SPILength           },
-    '{ idx: ariane_soc::Ethernet, start_addr: ariane_soc::EthernetBase, end_addr: ariane_soc::EthernetBase + ariane_soc::EthernetLength },
-    '{ idx: ariane_soc::GPIO,     start_addr: ariane_soc::GPIOBase,     end_addr: ariane_soc::GPIOBase + ariane_soc::GPIOLength         },
-    '{ idx: ariane_soc::DRAM,     start_addr: ariane_soc::DRAMBase,     end_addr: ariane_soc::DRAMBase + ariane_soc::DRAMLength         }
+          '{
+              idx: ariane_soc::Debug,
+              start_addr: ariane_soc::DebugBase,
+              end_addr: ariane_soc::DebugBase + ariane_soc::DebugLength
+          },
+          '{
+              idx: ariane_soc::ROM,
+              start_addr: ariane_soc::ROMBase,
+              end_addr: ariane_soc::ROMBase + ariane_soc::ROMLength
+          },
+          '{
+              idx: ariane_soc::CLINT,
+              start_addr: ariane_soc::CLINTBase,
+              end_addr: ariane_soc::CLINTBase + ariane_soc::CLINTLength
+          },
+          '{
+              idx: ariane_soc::PLIC,
+              start_addr: ariane_soc::PLICBase,
+              end_addr: ariane_soc::PLICBase + ariane_soc::PLICLength
+          },
+          '{
+              idx: ariane_soc::UART,
+              start_addr: ariane_soc::UARTBase,
+              end_addr: ariane_soc::UARTBase + ariane_soc::UARTLength
+          },
+          '{
+              idx: ariane_soc::Timer,
+              start_addr: ariane_soc::TimerBase,
+              end_addr: ariane_soc::TimerBase + ariane_soc::TimerLength
+          },
+          '{
+              idx: ariane_soc::SPI,
+              start_addr: ariane_soc::SPIBase,
+              end_addr: ariane_soc::SPIBase + ariane_soc::SPILength
+          },
+          '{
+              idx: ariane_soc::Ethernet,
+              start_addr: ariane_soc::EthernetBase,
+              end_addr: ariane_soc::EthernetBase + ariane_soc::EthernetLength
+          },
+          '{
+              idx: ariane_soc::GPIO,
+              start_addr: ariane_soc::GPIOBase,
+              end_addr: ariane_soc::GPIOBase + ariane_soc::GPIOLength
+          },
+          '{
+              idx: ariane_soc::DRAM,
+              start_addr: ariane_soc::DRAMBase,
+              end_addr: ariane_soc::DRAMBase + ariane_soc::DRAMLength
+          }
   };
 
   localparam axi_pkg::xbar_cfg_t AXI_XBAR_CFG = '{
@@ -547,8 +593,8 @@ module ariane_testharness #(
   // ---------------
   // CLINT
   // ---------------
-  logic ipi;
-  logic timer_irq;
+  logic [NR_CORES-1:0] ipi;
+  logic [NR_CORES-1:0] timer_irq;
 
   ariane_axi_soc::req_slv_t  axi_clint_req;
   ariane_axi_soc::resp_slv_t axi_clint_resp;
@@ -558,7 +604,7 @@ module ariane_testharness #(
     .AXI_ADDR_WIDTH ( AXI_ADDRESS_WIDTH            ),
     .AXI_DATA_WIDTH ( AXI_DATA_WIDTH               ),
     .AXI_ID_WIDTH   ( ariane_axi_soc::IdWidthSlave ),
-    .NR_CORES       ( 1                            ),
+      .NR_CORES      (NR_CORES),
     .axi_req_t      ( ariane_axi_soc::req_slv_t    ),
     .axi_resp_t     ( ariane_axi_soc::resp_slv_t   )
   ) i_clint (
@@ -579,7 +625,7 @@ module ariane_testharness #(
   // Peripherals
   // ---------------
   logic tx, rx;
-  logic [1:0] irqs;
+  logic [NR_CORES-1:0][1:0] irqs;
 
   ariane_peripherals #(
     .AxiAddrWidth ( AXI_ADDRESS_WIDTH            ),
@@ -592,7 +638,8 @@ module ariane_testharness #(
     .InclUART     ( 1'b0                     ),
 `endif
     .InclSPI      ( 1'b0                     ),
-    .InclEthernet ( 1'b0                     )
+      .InclEthernet(1'b0),
+      .NR_CORES    (NR_CORES),
   ) i_ariane_peripherals (
     .clk_i     ( clk_i                        ),
     .rst_ni    ( ndmreset_n                   ),
@@ -621,31 +668,45 @@ module ariane_testharness #(
     .spi_ss    ( )
   );
 
-  uart_bus #(.BAUD_RATE(115200), .PARITY_EN(0)) i_uart_bus (.rx(tx), .tx(rx), .rx_en(1'b1));
+  uart_bus #(
+      .BAUD_RATE(115200),
+      .PARITY_EN(0)
+  ) i_uart_bus (
+      .rx(tx),
+      .tx(rx),
+      .rx_en(1'b1)
+  );
 
   // ---------------
   // Core
   // ---------------
   ariane_axi::req_t    axi_ariane_req;
   ariane_axi::resp_t   axi_ariane_resp;
-  rvfi_probes_t rvfi_probes;
-  rvfi_csr_t rvfi_csr;
-  rvfi_instr_t [CVA6Cfg.NrCommitPorts-1:0]  rvfi_instr;
-  rvfi_to_iti_t rvfi_to_iti;
-  iti_to_encoder_t iti_to_encoder;
+  rvfi_probes_t rvfi_probes[NR_CORES];
+  rvfi_csr_t rvfi_csr[NR_CORES];
+  rvfi_instr_t [CVA6Cfg.NrCommitPorts-1:0]  rvfi_instr[NR_CORES];
+  rvfi_to_iti_t rvfi_to_iti[NR_CORES];
+  iti_to_encoder_t iti_to_encoder[NR_CORES];
 
-  ariane #(
+  // Multicore directed tests are linked at the DRAM base and their crt.S
+  // performs the per-hart bring-up, so the harts must reset there: the boot
+  // ROM only serves the FSBL/Linux flow (a0=hartid, a1=DTB) and its prologue
+  // jumps outside the ROM, which leaves the harts parked on wfi.
+  localparam logic [63:0] MulticoreBootAddr = (NR_CORES > 1)
+      ? 64'(ariane_soc::DRAMBase) : 64'(ariane_soc::ROMBase);
+  ariane_multicore #(
     .CVA6Cfg              ( CVA6Cfg             ),
     .rvfi_probes_instr_t  ( rvfi_probes_instr_t ),
     .rvfi_probes_csr_t    ( rvfi_probes_csr_t   ),
     .rvfi_probes_t        ( rvfi_probes_t       ),
     .noc_req_t            ( ariane_axi::req_t   ),
-    .noc_resp_t           ( ariane_axi::resp_t  )
+      .noc_resp_t         (ariane_axi::resp_t),
+      .NrHarts            (NR_CORES)
   ) i_ariane (
     .clk_i                ( clk_i               ),
     .rst_ni               ( ndmreset_n          ),
-    .boot_addr_i          ( ariane_soc::ROMBase ), // start fetching from ROM
-    .hart_id_i            ( {56'h0, hart_id}    ),
+      .boot_addr_i  (MulticoreBootAddr),  // multicore: DRAM test entry; else ROM
+      //.hart_id_i            ( {56'h0, hart_id}    ),
     .irq_i                ( irqs                ),
     .ipi_i                ( ipi                 ),
     .time_irq_i           ( timer_irq           ),
@@ -680,6 +741,8 @@ module ariane_testharness #(
     end
   end
 
+  generate
+    for (genvar HartId = 0; HartId < NR_CORES; HartId++) begin
     cva6_iti #(
         .CVA6Cfg   (CVA6Cfg),
         .CAUSE_LEN  (iti_pkg::CAUSE_LEN),
@@ -688,14 +751,15 @@ module ariane_testharness #(
         .block_mode(0),
         .rvfi_to_iti_t(rvfi_to_iti_t),
         .iti_to_encoder_t(iti_to_encoder_t)
-    ) i_cva6_iti (
+      ) i_iti (
         .clk_i  (clk_i),
         .rst_ni (ndmreset_n),
         // inputs from rvfi
-        .valid_i(rvfi_to_iti.valid),
-        .rvfi_to_iti_i(rvfi_to_iti),
+          .valid_i(rvfi_to_iti[HartId].valid),
+          .rvfi_to_iti_i(rvfi_to_iti[HartId]),
+          // outputs for the encoder module TODO
         .valid_o(),
-        .iti_to_encoder_o(iti_to_encoder)
+          .iti_to_encoder_o(iti_to_encoder[HartId])
     );
 
     logic                    packet_valid;
@@ -709,15 +773,15 @@ module ariane_testharness #(
     ) i_encoder(
         .clk_i               (clk_i),
         .rst_ni              (rst_ni),
-        .valid_i             (iti_to_encoder.valid),
-        .itype_i             (iti_to_encoder.itype),
-        .cause_i             (iti_to_encoder.cause),
-        .tval_i              (iti_to_encoder.tval),
-        .priv_i              (iti_to_encoder.priv),
-        .iaddr_i             (iti_to_encoder.iaddr),
-        .iretire_i           (iti_to_encoder.iretire),
-        .ilastsize_i         (iti_to_encoder.ilastsize),
-        .time_i              (iti_to_encoder.cycles),
+          .valid_i             (iti_to_encoder[HartId].valid),
+          .itype_i             (iti_to_encoder[HartId].itype),
+          .cause_i             (iti_to_encoder[HartId].cause),
+          .tval_i              (iti_to_encoder[HartId].tval),
+          .priv_i              (iti_to_encoder[HartId].priv),
+          .iaddr_i             (iti_to_encoder[HartId].iaddr),
+          .iretire_i           (iti_to_encoder[HartId].iretire),
+          .ilastsize_i         (iti_to_encoder[HartId].ilastsize),
+          .time_i              (iti_to_encoder[HartId].cycles),
         .tvec_i              ('0),
         .epc_i               ('0),
         .encapsulator_ready_i('1),
@@ -749,7 +813,7 @@ module ariane_testharness #(
         .flow_i             ('0),
         .timestamp_present_i('1),
         //.srcid_i(),
-        .timestamp_i        (rvfi_to_iti.cycles),
+          .timestamp_i        (rvfi_to_iti[HartId].cycles),
         //.type_i(),
         .trace_payload_i    (packet_payload),
         .valid_o            (encap_valid),
@@ -785,7 +849,7 @@ module ariane_testharness #(
         if (rst_ni && encap_valid && encap_fifo_full) begin
             if (encap_fifo_dropped == 0)
                 $warning("Instruction trace: encapsulator FIFO full (DEPTH=%0d) at cycle %0d, packet dropped from the slice stream; encaps.traces stays complete",
-                         ENCAP_FIFO_DEPTH, rvfi_to_iti.cycles);
+                           ENCAP_FIFO_DEPTH, rvfi_to_iti[HartId].cycles);
             encap_fifo_dropped <= encap_fifo_dropped + 1;
         end
     end
@@ -826,10 +890,10 @@ module ariane_testharness #(
   ) i_cva6_rvfi (
       .clk_i        (clk_i),
       .rst_ni       (rst_ni),
-      .rvfi_probes_i(rvfi_probes),
-      .rvfi_instr_o (rvfi_instr),
-      .rvfi_to_iti_o   (rvfi_to_iti),
-      .rvfi_csr_o   (rvfi_csr)
+          .rvfi_probes_i(rvfi_probes[HartId]),
+          .rvfi_instr_o (rvfi_instr[HartId]),
+          .rvfi_to_iti_o(rvfi_to_iti[HartId]),
+          .rvfi_csr_o   (rvfi_csr[HartId])
   );
 
   rvfi_tracer  #(
@@ -837,15 +901,15 @@ module ariane_testharness #(
     .rvfi_instr_t(rvfi_instr_t),
     .rvfi_csr_t(rvfi_csr_t),
     //
-    .HART_ID(hart_id),
+          .HART_ID(HartId),
     .DEBUG_START(0),
     .DEBUG_STOP(0)
   ) i_rvfi_tracer (
     .clk_i(clk_i),
     .rst_ni(rst_ni),
-    .rvfi_i(rvfi_instr),
-    .rvfi_csr_i(rvfi_csr),
-    .end_of_test_o(tracer_exit)
+          .rvfi_i(rvfi_instr[HartId]),
+          .rvfi_csr_i(rvfi_csr[HartId]),
+          .end_of_test_o(tracer_exit[HartId])
   );
 
 `ifdef SPIKE_TANDEM
@@ -857,9 +921,9 @@ module ariane_testharness #(
         .clk_i,
         .rst_ni,
         .clint_tick_i   ( rtc_i    ),
-        .rvfi_i         ( rvfi_instr ),
-        .rvfi_csr_i     ( rvfi_csr ),
-        .end_of_test_o  ( tandem_exit )
+          .rvfi_i       (rvfi_instr[HartId]),
+          .rvfi_csr_i   (rvfi_csr[HartId]),
+          .end_of_test_o(tandem_exit[HartId])
     );
     initial begin
         $display("Running binary in tandem mode");
@@ -871,24 +935,23 @@ module ariane_testharness #(
 
     // Tandem timeout logic
     always_ff @(posedge clk_i) begin
-        if(tandem_timeout > TANDEM_TIMEOUT_THRESHOLD)
-            tandem_timeout_enable <= 0;
-        else if (tracer_exit)
-            tandem_timeout_enable <= 1;
+        if (tandem_timeout > TANDEM_TIMEOUT_THRESHOLD) tandem_timeout_enable <= 0;
+        else if (tracer_exit[HartId]) tandem_timeout_enable <= 1;
 
-        if (tandem_timeout_enable)
-            tandem_timeout <= tandem_timeout + 1;
+        if (tandem_timeout_enable) tandem_timeout <= tandem_timeout + 1;
     end
 
     always_ff @(posedge clk_i) begin
-        if (tandem_exit || (tandem_timeout > TANDEM_TIMEOUT_THRESHOLD)) begin
-            rvfi_exit <= tracer_exit;
+        if (&tandem_exit || (tandem_timeout > TANDEM_TIMEOUT_THRESHOLD)) begin
+          rvfi_exit[HartId] <= tracer_exit[HartId];
         end
 
     end
 `else
-    assign rvfi_exit = tracer_exit;
+      assign rvfi_exit[HartId] = tracer_exit[HartId];
 `endif
+    end
+  endgenerate
 
 `ifdef VERILATOR
     initial begin
@@ -899,7 +962,6 @@ module ariane_testharness #(
         end
     end
 `endif
-
 
 `ifdef AXI_SVA
   // AXI 4 Assertion IP integration - You will need to get your own copy of this IP if you want

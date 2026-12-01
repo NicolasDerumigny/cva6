@@ -66,3 +66,8 @@ verible.filelist
 *.traces
 corev_apu/fpga/NA
 compile_commands.json
+.dir-locals.el
+.emacs/
+.svlangserver
+.vscode/
+verilator.f

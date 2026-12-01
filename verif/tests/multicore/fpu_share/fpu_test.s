@@ -3,7 +3,7 @@
 	.text
 .Ltext0:
 	.cfi_sections	.debug_frame
-	.file 0 "/home/han4n/Documents/cva6/verif/tests/multicore/fpu_share" "fpu_test.c"
+	.file 0 "/home/han4n/Projects/cva6/verif/tests/multicore/fpu_share" "fpu_test.c"
 	.align	1
 	.type	exact, @function
 exact:
@@ -2514,6 +2514,6 @@ u:
 .LASF0:
 	.string	"fpu_test.c"
 .LASF1:
-	.string	"/home/han4n/Documents/cva6/verif/tests/multicore/fpu_share"
+	.string	"/home/han4n/Projects/cva6/verif/tests/multicore/fpu_share"
 	.ident	"GCC: (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0"
 	.section	.note.GNU-stack,"",@progbits

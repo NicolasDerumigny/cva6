@@ -36,7 +36,7 @@ module shared_fpu
     logic [CVA6Cfg.TRANS_ID_BITS:0] trans_id;
   } fu_data_sf_t;
 
-  // fpu payload which waits in the buffer of the shared FPU. The hart which owns a
+  // fpu payload which waits in a slot of the shared FPU. The hart which owns a
   // transaction is not stored separately: it travels with the transaction, in the most
   // significant bit of its tag, which is also what the FPU uses to tell the harts apart.
   typedef struct packed {
@@ -138,20 +138,22 @@ module shared_fpu
     logic [NrHarts-1:0] req;  // a transaction is waiting at the inputs
     fpu_payload new_payload[NrHarts];
 
-    fpu_payload buf_payload_q;  // the transaction which waits
-    logic buf_valid_q;
-    fpu_payload buf_payload_d;
-    logic buf_valid_d;
+    // One waiting slot per hart. A transaction only ever waits in the slot of the hart
+    // which issued it, which is what lets the token of a core be decided by that core's
+    // own state: the room the other core has left says nothing about it, and nothing which
+    // fpnew has to say about the next cycle enters the decision at all.
+    fpu_payload slot_payload_q[NrHarts];  // the transaction which waits
+    fpu_payload slot_payload_d[NrHarts];
+    logic       [NrHarts-1:0] slot_v_q, slot_v_d;
+    logic       [NrHarts-1:0] slot_live;  // its slot holds something its hart has not killed
+    logic       [NrHarts-1:0] slot_pop;   // the wrapper took the transaction of this slot
+    logic       [NrHarts-1:0] slot_push;  // a transaction of this hart is parked in its slot
 
-    logic rr_q;  // core which goes first when both cores issue in the same cycle
-    logic buf_core;  // hart which owns the transaction which waits
-    logic buf_live;  // ... and its core has not flushed it away
+    logic rr_q;  // core which goes first when both cores have something to present
     logic sel_core;  // hart whose transaction goes straight to the FPU
+    logic sel_slot;  // hart whose transaction the FPU is offered out of its slot
     logic served_core;  // hart whose transaction the FPU took
-    logic sel_buf, sel_new, fpu_in_valid;
-    logic room_one, room_both, token_core;
-
-    logic                                  internal_fpu_ready_next_o;
+    logic from_slot, from_new, fpu_in_valid;
     logic                                  fpu_valid_mod;
     logic        [CVA6Cfg.TRANS_ID_BITS:0] fpu_trans_id_mod;
     logic        [       CVA6Cfg.XLEN-1:0] fpu_result_mod;
@@ -185,90 +187,74 @@ module shared_fpu
     end
 
     // ---------------------------------------------------------
-    // Buffer
+    // Slots
     // ---------------------------------------------------------
     // The FPU takes one transaction per cycle, so of the transactions which arrive in one
-    // cycle at most one has to wait: the one which is not the fpu_in_valid that is presented
-    // then. A single entry is hence enough, and it is only ever written with a transaction
-    // whose core was given a token for it in the previous cycle (see below).
+    // cycle at most one goes straight through and the rest have to wait. Each hart has a
+    // slot of its own for that, and a slot is only ever written with a transaction whose
+    // core was given a token for it in the previous cycle (see below) - which is also what
+    // keeps the two cores from ever needing the same slot in the same cycle.
 
-    // The transaction waiting in the buffer is killed by the flush of its own core, and by
-    // that one only: the flush of the other core leaves it in place, it is still to be run.
-    assign buf_core     = buf_payload_q.fpu_data_mod.trans_id[CVA6Cfg.TRANS_ID_BITS];
-    assign buf_live     = buf_valid_q & ~flush_i[buf_core];
+    // The transaction waiting in a slot is killed by the flush of the hart it belongs to,
+    // and by that flush only: the flush of the other hart leaves it in place, it is still
+    // to be run. Nothing here has to find out which hart a transaction belongs to - every
+    // one of them sits in the slot of its own hart.
+    assign slot_live    = slot_v_q & ~flush_i;
 
-    // The core whose transaction goes straight to the FPU when both cores issue at once
+    // A slot which holds something is offered first: its transaction has nowhere else to
+    // go, and its core is not given a token while it is occupied. When both cores wait,
+    // the pointer decides which of the two the wrapper is offered.
+    assign from_slot    = |slot_live;
+    assign sel_slot     = (slot_live[0] & slot_live[1]) ? rr_q : (slot_live[0] ? 1'b0 : 1'b1);
+
+    // A fresh transaction of a core goes straight to the wrapper while no core waits; when
+    // both cores issue at once, the pointer decides whose transaction that is.
+    assign from_new     = ~from_slot & (req[0] | req[1]);
     assign sel_core     = (req[0] & req[1]) ? rr_q : (req[0] ? 1'b0 : 1'b1);
 
-    // The buffer goes first when it holds something: it has nowhere else to go, and a core
-    // cannot issue again while its own transaction waits there.
-    assign sel_buf      = buf_live;
-    assign sel_new      = ~buf_live & (req[0] | req[1]);
     // The FPU is only offered a transaction in a cycle in which it says it takes one, so
     // that a transaction is never left between the two halves of the handshake.
-    assign fpu_in_valid = (sel_buf | sel_new) & internal_fpu_ready_o;
+    assign fpu_in_valid = (from_slot | from_new) & internal_fpu_ready_o;
 
     // ---------------------------------------------------------
-    // Next state of the buffer
+    // Next state of the slots
     // ---------------------------------------------------------
+    // A slot keeps its transaction until the wrapper has taken it, and is filled by the
+    // transaction of its own core which the wrapper did not take: the one which was
+    // presented and refused, or the one which lost the round robin at the door.
     always_comb begin
-      buf_payload_d = buf_payload_q;
-
-      if (buf_live) begin
-        // The transaction which waits is presented to the FPU: it stays until it is taken,
-        // and once it is gone an incoming transaction may take its place.
-        if (fpu_in_valid) begin
-          buf_valid_d   = req[0] | req[1];
-          buf_payload_d = req[0] ? new_payload[0] : new_payload[1];
-        end else begin
-          buf_valid_d = 1'b1;
-        end
-      end else if (sel_new) begin
-        // A transaction from a core goes straight to the FPU. The transaction of the other
-        // core, if there is one, waits here. A transaction which the FPU does not take comes
-        // back here as well, and then it is alone: both cores are only given a token when the
-        // FPU is ready for one of the two (see the tokens below).
-        if (fpu_in_valid) begin
-          buf_valid_d   = req[0] & req[1];
-          buf_payload_d = rr_q ? new_payload[0] : new_payload[1];
-        end else begin
-          buf_valid_d   = 1'b1;
-          buf_payload_d = new_payload[sel_core];
-        end
-      end else begin
-        // Nothing waiting, nothing arriving: the buffer is empty, killed transactions
-        // included.
-        buf_valid_d = 1'b0;
+      slot_v_d       = '0;
+      slot_payload_d = slot_payload_q;
+      for (int hart = 0; hart < int'(NrHarts); hart++) begin
+        slot_pop[hart]  = fpu_in_valid & from_slot & (sel_slot == hart[0]);
+        // straight through, or parked here for the FPU to come back to
+        slot_push[hart] = req[hart] & ~(from_new & fpu_in_valid & (sel_core == hart[0]));
+        slot_v_d[hart]  = (slot_live[hart] & ~slot_pop[hart]) | slot_push[hart];
+        if (slot_push[hart]) slot_payload_d[hart] = new_payload[hart];
       end
     end
 
     // ---------------------------------------------------------
     // Tokens for the cores
     // ---------------------------------------------------------
-    // A core which is given a token in this cycle issues its transaction in the next one,
-    // and we have to make room for it then. Room is the buffer, or the FPU taking the
-    // transaction as we present it - which is only known one cycle ahead through the ready
-    // the wrapper announces. Both cores may be given a token in the same cycle only when
-    // one of the two transactions can go to the FPU right away and the buffer is free to
-    // keep the other one; otherwise a single core is given a token, and the one which is
-    // already issuing gets it, so that a lone core keeps running one transaction per cycle.
-    assign room_one  = ~buf_valid_d;
-    assign room_both = room_one & internal_fpu_ready_next_o;
-
-    always_comb begin
-      // The core which is issuing gets the token, so that a lone core keeps its one
-      // transaction per cycle; when both are, or neither is, the round-robin decides.
-      if (req[0] & ~req[1]) begin
-        token_core = 1'b0;
-      end else if (req[1] & ~req[0]) begin
-        token_core = 1'b1;
-      end else begin
-        token_core = rr_q;
-      end
-    end
-
-    assign fpu_ready_o[0] = CVA6Cfg.FpPresent & room_one & (room_both | ~token_core);
-    assign fpu_ready_o[1] = CVA6Cfg.FpPresent & room_one & (room_both | token_core);
+    // A core which is given a token in this cycle presents its transaction in the next
+    // one, and that transaction needs a place: the slot of its own hart, and no other. So
+    // a core is given a token exactly when that slot is going to be empty. The decision
+    // reads the registered slot, the registered ready of the wrapper and the flush of its
+    // own hart. All the other core contributes to it is whose transaction the wrapper is
+    // offered in this cycle - a handful of gates on two registered signals - and not, as it
+    // used to be, what fpnew's input chain has to say about the cycle which follows.
+    //
+    // That is the reason the block is laid out this way. While the two cores shared a
+    // single buffer, a token could only promise a place by asking the wrapper whether it
+    // would take a transaction in the cycle which follows; that promise is the
+    // combinational output of fpnew's input chain, so the flush of one core travelled
+    // through the op group arbitration and the DIVSQRT handshake behind it before it
+    // reached the issue stage and the scoreboard of the other one. Nothing is given up to
+    // get rid of it: the FPU takes one transaction per cycle, so the second transaction of
+    // a cycle waits in a slot either way - now in its own, which is also what keeps a core
+    // whose slot is occupied from being granted a token at all.
+    assign fpu_ready_o = CVA6Cfg.FpPresent ? ~slot_v_d : '0;
 
     // ---------------------------------------------------------
     // Transaction offered to the FPU
@@ -281,13 +267,13 @@ module shared_fpu
       internal_fpu_prec_i  = '0;
       fpu_data_mod         = '0;
 
-      if (sel_buf) begin
-        internal_fpu_fmt_i  = buf_payload_q.fpu_fmt_i;
-        internal_fpu_rm_i   = buf_payload_q.fpu_rm_i;
-        internal_fpu_frm_i  = buf_payload_q.fpu_frm_i;
-        internal_fpu_prec_i = buf_payload_q.fpu_prec_i;
-        fpu_data_mod        = buf_payload_q.fpu_data_mod;
-      end else if (sel_new) begin
+      if (from_slot) begin
+        internal_fpu_fmt_i  = slot_payload_q[sel_slot].fpu_fmt_i;
+        internal_fpu_rm_i   = slot_payload_q[sel_slot].fpu_rm_i;
+        internal_fpu_frm_i  = slot_payload_q[sel_slot].fpu_frm_i;
+        internal_fpu_prec_i = slot_payload_q[sel_slot].fpu_prec_i;
+        fpu_data_mod        = slot_payload_q[sel_slot].fpu_data_mod;
+      end else if (from_new) begin
         internal_fpu_fmt_i  = new_payload[sel_core].fpu_fmt_i;
         internal_fpu_rm_i   = new_payload[sel_core].fpu_rm_i;
         internal_fpu_frm_i  = new_payload[sel_core].fpu_frm_i;
@@ -301,23 +287,25 @@ module shared_fpu
     // ---------------------------------------------------------
     // Sequential logic
     // ---------------------------------------------------------
-    assign served_core = sel_buf ? buf_core : sel_core;
+    assign served_core = from_slot ? sel_slot : sel_core;
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (~rst_ni) begin
-        buf_valid_q   <= 1'b0;
-        buf_payload_q <= '0;
-        rr_q          <= 1'b0;
+        slot_v_q <= '0;
+        rr_q     <= 1'b0;
+        for (int hart = 0; hart < int'(NrHarts); hart++) slot_payload_q[hart] <= '0;
       end else begin
-        buf_valid_q   <= buf_valid_d;
-        buf_payload_q <= buf_payload_d;
+        slot_v_q <= slot_v_d;
+        for (int hart = 0; hart < int'(NrHarts); hart++) slot_payload_q[hart] <= slot_payload_d[hart];
         // The core which was served last is the last one to be served again. The pointer
-        // moves only when the two cores did collide and the transaction which went straight
-        // to the FPU was the one taken: draining the buffer is not a collision, and the
-        // transaction it holds is always the loser of the collision which parked it, so
-        // rotating then would put the pointer back where it stood and the same core would
-        // lose every collision from then on.
-        if (fpu_in_valid & sel_new & req[0] & req[1]) rr_q <= ~served_core;
+        // moves when the two cores did collide: either at the door of the FPU, where the
+        // loser of the round robin is the one which ends up parked in its slot, or in the
+        // slots, where both had something to present. Draining a single slot is not a
+        // collision, and rotating then would put the pointer back where it stood and the
+        // same core would lose every collision from then on.
+        if (fpu_in_valid & ((from_new & req[0] & req[1]) | (from_slot & slot_live[0] & slot_live[1]))) begin
+          rr_q <= ~served_core;
+        end
       end
     end
 
@@ -336,7 +324,6 @@ module shared_fpu
           .flush_i(flush_i),
           .fpu_valid_i(|internal_fpu_valid_i),
           .fpu_ready_o(internal_fpu_ready_o),
-          .fpu_ready_next_o(internal_fpu_ready_next_o),
           .fu_data_i(fpu_data_mod),
           .fpu_fmt_i(internal_fpu_fmt_i),
           .fpu_rm_i(internal_fpu_rm_i),
@@ -354,7 +341,6 @@ module shared_fpu
       assign fpu_valid_mod              = '0;
       assign fpu_trans_id_mod           = '0;
       assign internal_fpu_ready_o       = '0;
-      assign internal_fpu_ready_next_o  = '0;
       assign internal_fpu_exception_o   = '0;
       assign internal_fpu_early_valid_o = '0;
       assign fpu_early_trans_id_mod     = '0;

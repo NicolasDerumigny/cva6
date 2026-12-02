@@ -28,9 +28,6 @@ module fpu_multicore_wrap
     input  logic [NrHarts-1:0]     flush_i,
     input  logic                   fpu_valid_i,
     output logic                   fpu_ready_o,
-    // Ready the wrapper gives in the next cycle. It is the token the shared FPU needs to
-    // know in advance whether a transaction it presents then will be taken.
-    output logic                   fpu_ready_next_o,
     input  fu_data_sf_t            fu_data_i,
 
     input  logic       [                    1:0] fpu_fmt_i,
@@ -491,11 +488,6 @@ module fpu_multicore_wrap
       end
 
     end
-
-    // The ready of the next cycle is the one which is registered below: it is what the
-    // shared FPU needs to know, one cycle ahead, whether a transaction it presents then
-    // is taken by the wrapper.
-    assign fpu_ready_next_o = fpu_ready_d;
 
     // Buffer register and FSM state holding
     always_ff @(posedge clk_i or negedge rst_ni) begin : fp_hold_reg

@@ -256,6 +256,12 @@ that kills the process group. A tool that hangs while keeping stdout open
 output; `check=False` keeps a non-zero exit from failing the report, for
 the tools that use the exit code as an answer rather than as a verdict.
 
+**Only the lines a pattern named reach the console.** The rest of what the
+tool said goes to `log_file` alone, which is what keeps a testlist from
+repeating a thousand simulator banners. `./cook.py --verbose <recipe>`
+prints it all: when a tool's output looks thin on the console, the patterns
+of the recipe are what to fix, the option is how to see them missing.
+
 ### `RecipeReport` — the verdict and what was measured
 
 Each recipe writes one `cook_report.yml`. It is the single source of

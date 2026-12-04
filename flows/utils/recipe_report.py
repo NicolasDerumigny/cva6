@@ -106,7 +106,7 @@ from rich.table import Table
 from rich.syntax import Syntax
 from rich.text import Text
 
-from flows.utils.console import console
+from flows.utils.console import console, is_verbose
 from flows.utils import formats
 
 REPORT_NAME = "cook_report.yml"
@@ -499,7 +499,14 @@ class RecipeReport:
         warning_patterns=None,
         highlight_patterns=None,
     ):
-        "Print file lines matching patterns (console only, not recorded)"
+        """
+        Print the lines of a file its patterns match (console only, not
+        recorded).
+
+        `cook.py --verbose` prints every line of it instead, as run_cmd()
+        does with the output it streams: what the patterns of the recipe do
+        not name is what the user came to look at.
+        """
         if self.quiet:
             return
         err = [re.compile(p, re.I) for p in (error_patterns or [])]
@@ -515,6 +522,8 @@ class RecipeReport:
                     console.print(Text(line), style="black on yellow", end="")
                 elif any(p.search(line) for p in high):
                     console.print(Text(line), end="")
+                elif is_verbose():
+                    console.print(Text(line), end="", highlight=False)
         except Exception as e:
             console.print(f"Error print results: {e}", style="red")
 

@@ -484,6 +484,9 @@ follows are in the contributor guide:
 
 # Get help for a specific command
 ./cook.py <command> --help
+
+# Run a recipe with the whole output of the tools it launches
+./cook.py --verbose vivado-fpga-build -t cv32a60x --board genesys2
 ```
 
 **Run it from the root of the checkout.** The recipes address the
@@ -491,6 +494,24 @@ repository by relative path, `config/target/` and `build/` among them,
 while a path given on the command line is resolved by the shell that typed
 it; the two only agree at the root. `cook.py` stops with the directory it
 expected rather than reading and writing beside the repository.
+
+**One global option: `-v, --verbose`.** It prints what a recipe keeps off
+the console. A recipe shows the lines of a tool its own patterns picked out
+(`ERROR:`, `WARNING:`, the Vivado `INFO:` banners...) and leaves the rest in
+the log file of that tool under `build/`; the option prints all of it, the
+selected lines keeping their colours. It is what to reach for when those
+patterns do not describe what a tool actually said. It also covers the
+output silenced by design: the commands a recipe runs for their return value
+only (the git calls of `git-dependencies`, the version banners of
+`self-check`, the log of `spyglass-run`), and the sub-recipes of a macro when
+they run in parallel. It does not override a recipe's own `--quiet`, which
+stays the stronger of the two.
+
+It is accepted wherever it is typed: `./cook.py --verbose vivado-fpga-build
+-t cv32a60x` and `./cook.py vivado-fpga-build -t cv32a60x --verbose` are the
+same run. What the recipe itself declares wins when it spells the same flag
+with a meaning of its own: the `-v` of `vcs-generator-run` is its UVM
+verbosity, and `--verbose` ahead of that name is the verbosity of `cook.py`.
 
 ---
 

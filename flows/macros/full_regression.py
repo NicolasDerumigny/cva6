@@ -84,6 +84,7 @@ from flows.recipes.yosys_synth import yosys_synth
 from flows.recipes.vivado_fpga_build import vivado_fpga_build
 from flows.recipes.vivado_fpga_program import vivado_fpga_program
 from flows.utils.job_scheduler import JobFailure, Scheduler
+from flows.utils.console import is_verbose
 from flows.utils.fpga_board import is_altera_board
 from flows.utils.recipe_report import RecipeReport
 from flows.utils.rtl_config import parse_rtl_cfg
@@ -2076,7 +2077,10 @@ def full_regression(
     # interleaved as soon as two of them run together. In parallel mode
     # only the pipeline progress is printed, each recipe keeping its full
     # console output in the Details of its own cook_report.yml.
-    sub_quiet = quiet or jobs > 1
+    # `cook.py --verbose` is the exception the user takes on purpose: the
+    # interleaving is the price of seeing the tool output of a job of a
+    # parallel pipeline, which is otherwise only in that job's report.
+    sub_quiet = quiet or (jobs > 1 and not is_verbose())
 
     # ==========================================================
     # BUILD THE JOB GRAPH

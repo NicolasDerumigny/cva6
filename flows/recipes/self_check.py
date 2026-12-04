@@ -15,6 +15,7 @@ import re
 import shutil
 import typer
 from flows.utils.config_loader import load_techno_config, load_compiler_config
+from flows.utils.console import is_verbose
 from flows.utils.run_cmd import run_cmd
 from flows.utils.tmp_dir import scratch_dir
 from flows.utils.recipe_report import RecipeReport
@@ -75,9 +76,10 @@ def tool_version(tool_name, workdir, report):
         return ""
     cmd, pattern = command
     log_file = Path(workdir) / f"{tool_name}_version.log"
-    # Quiet: the command stays recorded in the report, not on the console
+    # Quiet: the command stays recorded in the report, not on the console.
+    # cook.py --verbose is what asks for these version banners back.
     quiet = report.quiet
-    report.set_quiet(True)
+    report.set_quiet(quiet or not is_verbose())
     try:
         with open(os.devnull, encoding="utf-8") as no_input:
             run_cmd(

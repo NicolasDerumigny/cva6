@@ -332,7 +332,9 @@ are described in the [Reports](README.md#reports) section of the README.
 With `--jobs` greater than 1 the sub-recipes are run quietly (they all
 share one console, their output would interleave): the macro prints the
 pipeline progress only, and the full output of each recipe stays in the
-Details of its own report. Use `--jobs 1` to get the verbose output back.
+Details of its own report. Use `--jobs 1` to get it back one recipe at a
+time, or `./cook.py --verbose full-regression ...` to see the tool output of
+the recipes as they run, interleaved.
 
 **Example:**
 ```bash

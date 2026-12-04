@@ -23,12 +23,19 @@ if sys.version_info < PYTHON_MIN:
 
 # pylint: disable=wrong-import-position
 import importlib
+import inspect
 from pathlib import Path
 import pkgutil
 import subprocess
 import typer
 
+from flows.utils.console import set_verbose
+
 app = typer.Typer()
+
+# The global flags of cook.py, and the parameter of the callback that holds
+# each of them.
+GLOBAL_FLAGS = {"--verbose": "verbose", "-v": "verbose"}
 
 # The recipes address the repository by relative path, `config/target/` and
 # `build/` among them, and a path given on the command line is resolved by
@@ -40,6 +47,63 @@ app = typer.Typer()
 # Checked once here rather than left to each recipe, and before Typer parses
 # anything so the message is the first thing printed.
 REPO_DIR = Path(__file__).resolve().parent
+
+
+def recipe_callbacks():
+    "The `(command name, callback)` pair of every recipe cook.py exposes"
+    for info in app.registered_commands:
+        yield info.name or info.callback.__name__.replace("_", "-"), info.callback
+    for group in app.registered_groups:
+        for info in group.typer_instance.registered_commands:
+            yield info.name or info.callback.__name__.replace("_", "-"), info.callback
+
+
+def recipe_owns_option(command, parameter):
+    """
+    Whether the recipe `command` declares `parameter` as an option of its own.
+    """
+    return any(
+        name == command and parameter in inspect.signature(callback).parameters
+        for name, callback in recipe_callbacks()
+    )
+
+
+def hoist_global_flags(argv):
+    """
+    Return argv with the global flags of cook.py moved before the recipe name.
+
+    Typer parses the options of the group ahead of the command name, which is
+    not where a flag lands when writing a command line: `--verbose` is typed
+    with the other options of the recipe, and would then be refused as an
+    unknown option of it. Moving them is kinder than refusing them -- except
+    for a recipe that spells the same flag with a meaning of its own (the UVM
+    verbosity of `vcs-generator-run`): its own option is left where it is.
+
+    Only what precedes the recipe name is a global flag, so a value given to
+    a recipe option is never mistaken for one.
+    """
+    command = next((a for a in argv if not a.startswith("-")), None)
+    if command is None:
+        return argv
+    mine = [
+        flag
+        for flag, parameter in GLOBAL_FLAGS.items()
+        if flag in argv and not recipe_owns_option(command, parameter)
+    ]
+    if not mine:
+        return argv
+    return mine + [a for a in argv if a not in mine]
+
+
+def global_flags(argv):
+    "The global flags of cook.py in argv: those ahead of the recipe name"
+    ahead = []
+    for arg in argv:
+        if arg.startswith("-"):
+            ahead.append(arg)
+        else:
+            break
+    return [a for a in ahead if a in GLOBAL_FLAGS]
 
 
 def check_cwd():
@@ -60,7 +124,7 @@ def check_cwd():
 SETUP_COMMANDS = ("git-dependencies", "self-check", "full-regression")
 
 
-def check_submodule_patches():
+def check_submodule_patches(argv):
     """
     Stop when a patch of a Git submodule is not applied.
 
@@ -68,19 +132,25 @@ def check_submodule_patches():
     nothing would apply it before the next `git-dependencies`. The RTL or
     testbench would then be used unpatched without any message. The check is
     `git apply --reverse --check`, which modifies nothing.
+
+    `argv` is the hoisted command line: these checks run before Typer parses
+    anything, so they read it themselves.
     """
-    command = next((a for a in sys.argv[1:] if not a.startswith("-")), None)
+    command = next((a for a in argv if not a.startswith("-")), None)
     if command is None or command in SETUP_COMMANDS:
         return
     # pylint: disable-next=import-outside-toplevel
     from flows.recipes.git_dependencies import submodule_patches
 
+    # --verbose: let git say why a patch does not apply, rather than only
+    # naming the file. The check writes nothing when the patch is applied, so
+    # whatever git prints here is the diagnosis.
     missing = []
     for _, patch_file, patch_cwd in submodule_patches(REPO_DIR):
         result = subprocess.run(
             ["git", "apply", "--reverse", "--check", str(patch_file)],
             cwd=patch_cwd,
-            capture_output=True,
+            capture_output=not global_flags(argv),
             check=False,
         )
         if result.returncode != 0:
@@ -115,7 +185,31 @@ load_commands("recipes")
 load_commands("patterns")
 load_commands("macros")
 
+
+@app.callback()
+def main(
+    verbose: bool = typer.Option(
+        False,
+        "--verbose",
+        "-v",
+        help="Print what the recipes keep out of the console: the whole output"
+        " of the tools they run (Vivado, the simulators, synthesis, git...),"
+        " not only the lines their patterns selected, and the output of the"
+        " sub-recipes of a macro even when they run in parallel",
+    ),
+):
+    """
+    CVA6 flows launcher: the recipes of flows/recipes, the patterns of
+    flows/patterns and the macros of flows/macros. See flows/README.md.
+    """
+    set_verbose(verbose)
+
+
 if __name__ == "__main__":
     check_cwd()
-    check_submodule_patches()
+    # Hoisted before anything parses the line: the check below reads it, and
+    # so does Typer, which only sees a global flag ahead of the recipe name.
+    args = hoist_global_flags(sys.argv[1:])
+    check_submodule_patches(args)
+    sys.argv = [sys.argv[0]] + args
     app()

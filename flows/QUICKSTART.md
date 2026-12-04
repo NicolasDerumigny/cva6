@@ -103,6 +103,11 @@ source $CONFIG_DIR/setenv.sh
 ./cook.py --help         # the recipes
 ```
 
+A recipe prints the lines of a tool it was taught to look for and leaves
+the rest in the log files under `build/`. When those are not enough to say
+what happened, `./cook.py <recipe> --verbose` streams the whole output of
+every tool the recipe launches.
+
 ## RTL simulation
 
 CVA6 has **two testbenches**, with their own recipes: the **UVM** one

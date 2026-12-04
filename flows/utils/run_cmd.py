@@ -15,6 +15,10 @@ console (with optional highlight patterns) and optionally captured
 and/or written to a log file. Execution problems are recorded in the
 recipe report instead of raising, so recipes can check `report.failed`
 and let `report.end()` set the exit code.
+
+By default only the lines a recipe named with its patterns reach the
+console; `cook.py --verbose` prints every line the tool produced, see
+flows/utils/console.py.
 """
 
 import subprocess
@@ -24,7 +28,7 @@ import signal
 import platform
 import threading
 from rich.text import Text
-from flows.utils.console import console
+from flows.utils.console import console, is_verbose
 
 
 def _kill_process_group(process):
@@ -77,6 +81,10 @@ def run_cmd(
             runtime. On expiry the whole process group is killed by a
             watchdog timer, so a process hanging while keeping stdout
             open (e.g. a stuck simulation) is covered too.
+
+    The lines matching no pattern are only printed under `cook.py
+    --verbose`: they are the tool's own chatter, which the recipes of a
+    testlist would otherwise repeat by the thousand.
     """
 
     if isinstance(cmd, str):
@@ -153,6 +161,8 @@ def run_cmd(
         watchdog.daemon = True
         watchdog.start()
 
+    verbose = is_verbose() and not report.quiet
+
     if not report.quiet:
         console.print("[Begin]", style="white", highlight=False)
     try:
@@ -165,13 +175,19 @@ def run_cmd(
                 logfile.write(line)
                 logfile.flush()
 
-            if not report.quiet:
-                if any(p.search(line) for p in err):
-                    console.print(Text(line), style="bold white on red", end="")
-                elif any(p.search(line) for p in warn):
-                    console.print(Text(line), style="black on yellow", end="")
-                elif any(p.search(line) for p in high):
-                    console.print(Text(line), style="black on green", end="")
+            if report.quiet:
+                continue
+
+            if any(p.search(line) for p in err):
+                console.print(Text(line), style="bold white on red", end="")
+            elif any(p.search(line) for p in warn):
+                console.print(Text(line), style="black on yellow", end="")
+            elif any(p.search(line) for p in high):
+                console.print(Text(line), style="black on green", end="")
+            elif verbose:
+                # Everything the patterns of the recipe say nothing about:
+                # the rest of what the log file holds, undecorated
+                console.print(Text(line), end="", highlight=False)
 
         process.stdout.close()
         process.wait()

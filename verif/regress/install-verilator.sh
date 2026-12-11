@@ -9,7 +9,12 @@
 # Original Author: Jean-Roch COULON - Thales
 
 # Customise this to a fast local disk
-ROOT_PROJECT=$(readlink -f $(dirname "${BASH_SOURCE[0]}")/../../)
+if [ -z ${BASH_SOURCE[0]} ]; then
+    ROOT_PROJECT="${${(%):-%x}:A:h}/../.."
+else
+    echo yoo
+    ROOT_PROJECT=$(readlink -f $(dirname "${BASH_SOURCE[0]}")/../..)
+fi
 
 if [ -z "$NUM_JOBS" ]; then
     NUM_JOBS=1

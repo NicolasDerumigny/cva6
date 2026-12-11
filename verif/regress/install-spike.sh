@@ -12,7 +12,12 @@ if [ -z ${NUM_JOBS} ]; then
   NUM_JOBS=1
 fi
 
-ROOT_PROJECT=$(readlink -f $(dirname "${BASH_SOURCE[0]}")/../..)
+if [ -z ${BASH_SOURCE[0]} ]; then
+    ROOT_PROJECT="${${(%):-%x}:A:h}/../.."
+else
+    echo yoo
+    ROOT_PROJECT=$(readlink -f $(dirname "${BASH_SOURCE[0]}")/../..)
+fi
 
 # Set the location of Spike source code.
 # Use the in-tree vendorized Spike if SPIKE_SRC_DIR is not set
@@ -49,7 +54,7 @@ if ! [ -f "$SPIKE_INSTALL_DIR/bin/spike" ]; then
       WITH_BOOST="${WITH_BOOST} --with-boost-libdir=${BOOST_LIBDIR}"
   fi
   if [ ! -f config.log ]; then
-      ../configure --prefix="$SPIKE_INSTALL_DIR" ${WITH_BOOST}
+      ${SPIKE_SRC_DIR}/configure --prefix="$SPIKE_INSTALL_DIR" ${WITH_BOOST}
   else
       echo "Spike build dir contains 'config.log', skipping 'configure' step ..."
   fi

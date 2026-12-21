@@ -213,7 +213,11 @@ module store_unit
       translation_req_o = 1'b1;
       if (!CVA6Cfg.MmuPresent || !stall_translation) begin
         if (CVA6Cfg.RVA && instr_is_amo) begin
-          if (amo_buffer_ready) begin
+          // TEMPORARY FIX: with an MMU the AMO buffer is written one cycle after
+          // the request is accepted (amo_buffer_valid_q). The buffer only has
+          // depth 1, so do not accept another AMO while that write is pending.
+          // The guard was lost in upstream 15f0be193.
+          if (amo_buffer_ready && !(CVA6Cfg.MmuPresent && amo_buffer_valid_q)) begin
             pop_st_o = 1'b1;
             amo_buffer_valid_d = !flush_i;
             // RETIRE STORE NO MMU

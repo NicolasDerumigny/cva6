@@ -1621,7 +1621,11 @@ module decoder
               5'h1: instruction_o.op = ariane_pkg::AMO_SWAPW;
               5'h2: begin
                 instruction_o.op = ariane_pkg::AMO_LRW;
-                instruction_o.fu = LOAD;
+                // TEMPORARY FIX: LR stays on the STORE unit (AMO port) so the data
+                // cache sees an AMO_LR and sets the LR/SC reservation. Routing it
+                // to the LOAD unit (upstream 764b218f5, #3770) sends it with
+                // atop = AMO_NONE: no reservation, every SC fails.
+                // The misaligned-LR cause is handled in load_store_unit.sv (#3751).
                 if (instr.atype.rs2 != 0) illegal_instr = 1'b1;
               end
               5'h3: instruction_o.op = ariane_pkg::AMO_SCW;
@@ -1641,7 +1645,11 @@ module decoder
               5'h1: instruction_o.op = ariane_pkg::AMO_SWAPD;
               5'h2: begin
                 instruction_o.op = ariane_pkg::AMO_LRD;
-                instruction_o.fu = LOAD;
+                // TEMPORARY FIX: LR stays on the STORE unit (AMO port) so the data
+                // cache sees an AMO_LR and sets the LR/SC reservation. Routing it
+                // to the LOAD unit (upstream 764b218f5, #3770) sends it with
+                // atop = AMO_NONE: no reservation, every SC fails.
+                // The misaligned-LR cause is handled in load_store_unit.sv (#3751).
                 if (instr.atype.rs2 != 0) illegal_instr = 1'b1;
               end
               5'h3: instruction_o.op = ariane_pkg::AMO_SCD;
